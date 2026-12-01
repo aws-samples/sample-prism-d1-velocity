@@ -146,9 +146,10 @@ of inflating finding counts. Only non-secret fields are projected: never `Secret
 `REDACTED` by `--redact`), and never `Message`, which is the commit message and could itself
 contain the credential.
 
-**Severity is mapped, not uniform, because it drives paging.** This detail-type also routes to
-`security-response-automator`, which on `CRITICAL`/`HIGH` writes an eval-gate penalty and fires the
-`SecurityCriticalFinding` alarm. So:
+**Severity is mapped, not uniform, because it drives paging.** On `CRITICAL`/`HIGH` the
+metrics processor emits `SecurityCriticalFindingCount`, which fires the `SecurityCriticalFinding`
+alarm, and the detail-type also routes to `security-response-automator`, which writes an eval-gate
+penalty. So:
 
 | gitleaks rule | Severity | Effect |
 |---|---|---|
@@ -286,7 +287,7 @@ In addition to the core metrics-processor:
 | `exfiltration-detector` | CloudTrail DynamoDB reads (default bus) | `prism.d1.security` when threshold exceeded |
 | `security-agent-processor` | `POST /security-findings` or scheduled poll | `prism.d1.security.*` enriched with team_id + AI origin |
 | `security-remediation-tracker` | `prism.d1.pr` (merged PRs) | `prism.d1.security.remediation` with fix timing |
-| `security-response-automator` | `prism.d1.security.code_review` / `.pen_test` | Eval gate penalty + alarm escalation |
+| `security-response-automator` | `prism.d1.security.code_review` / `.pen_test` (`HIGH`/`CRITICAL` only) | Eval gate penalty, one row per finding. Never publishes events |
 
 ---
 

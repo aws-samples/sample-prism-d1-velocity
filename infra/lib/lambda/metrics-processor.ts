@@ -739,7 +739,10 @@ async function publishCloudWatchMetrics(
       Dimensions: phaseDimensions,
       Timestamp: metricTimestamp,
     });
-    if (finding.severity === 'CRITICAL' || finding.severity === 'HIGH') {
+    // Case-insensitive: some producers (e.g. Continuum riskLevel) pass the
+    // severity through as-is, and this is the only source of the alarm metric.
+    const severity = String(finding.severity ?? '').toUpperCase();
+    if (severity === 'CRITICAL' || severity === 'HIGH') {
       metricData.push({
         MetricName: 'SecurityCriticalFindingCount',
         Value: 1,

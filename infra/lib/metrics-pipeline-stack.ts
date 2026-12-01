@@ -838,7 +838,7 @@ export class MetricsPipelineStack extends cdk.Stack {
             'bash', '-c',
             [
               'npm init -y > /dev/null 2>&1',
-              'npm install --save @aws-sdk/client-dynamodb @aws-sdk/client-eventbridge esbuild > /dev/null 2>&1',
+              'npm install --save @aws-sdk/client-dynamodb esbuild > /dev/null 2>&1',
               'npx esbuild security-response-automator.ts --bundle --platform=node --target=node22 --outfile=/asset-output/security-response-automator.js --external:@aws-sdk/*',
             ].join(' && '),
           ],
@@ -862,27 +862,72 @@ export class MetricsPipelineStack extends cdk.Stack {
       memorySize: 256,
       environment: {
         EVENTS_TABLE: this.eventsTable.tableName,
-        EVENT_BUS_NAME: this.eventBus.eventBusName,
         GUARDRAIL_ID: this.guardrail.guardrailId,
         GUARDRAIL_VERSION: this.guardrail.guardrailVersion,
       },
+      // Caps the automator's share of the account's Lambda concurrency, so a
+      // future fault cannot starve other functions (the 2026 loop held the
+      // account at its 1,000 limit).
+      reservedConcurrentExecutions: 10,
       logRetention: logs.RetentionDays.ONE_MONTH,
       description: 'Auto-responds to critical Security Agent findings (guardrail tightening, alerts)',
     });
 
+    // The automator writes penalty rows only. It must not get events:PutEvents
+    // on this bus: its own rule below matches the finding shape, and
+    // re-publishing it caused an endless EventBridge -> Lambda loop.
     this.eventsTable.grantWriteData(securityResponseAutomator);
-    this.eventBus.grantPutEventsTo(securityResponseAutomator);
 
-    // Trigger automator on critical security findings
+    // No Lambda-side retry: the handler swallows its own write errors, so a
+    // retry would only follow a crash or timeout. Old events are dropped.
+    new lambda.EventInvokeConfig(this, 'SecurityResponseAutomatorInvokeConfig', {
+      function: securityResponseAutomator,
+      retryAttempts: 0,
+      maxEventAge: cdk.Duration.hours(1),
+    });
+
+    // Same encryption and retention as the metrics processor DLQ.
+    const automatorDlq = new sqs.Queue(this, 'SecurityResponseAutomatorDlq', {
+      queueName: 'prism-d1-security-response-automator-dlq',
+      encryption: sqs.QueueEncryption.KMS,
+      encryptionMasterKey: prismKmsKey,
+      retentionPeriod: cdk.Duration.days(14),
+      enforceSSL: true,
+    });
+
+    // Trigger automator on HIGH/CRITICAL security findings only. The
+    // metric.name exclusion drops the shape the automator used to re-publish
+    // (metric.name SecurityCriticalFindingCount), so an older build of the
+    // function cannot restart the loop. Events with no metric.name still match.
     new events.Rule(this, 'SecurityFindingToAutomatorRule', {
       ruleName: 'prism-d1-security-finding-to-automator',
       eventBus: this.eventBus,
       eventPattern: {
         source: ['prism.d1.velocity'],
         detailType: ['prism.d1.security.code_review', 'prism.d1.security.pen_test'],
+        detail: {
+          security_agent_finding: {
+            severity: events.Match.anyOf(
+              events.Match.equalsIgnoreCase('HIGH'),
+              events.Match.equalsIgnoreCase('CRITICAL'),
+            ),
+          },
+          metric: {
+            name: events.Match.anyOf(
+              events.Match.anythingBut('SecurityCriticalFindingCount'),
+              events.Match.doesNotExist(),
+            ),
+          },
+        },
       },
-      targets: [new targets.LambdaFunction(securityResponseAutomator)],
-      description: 'Triggers automated response on code review and pen test findings',
+      targets: [
+        new targets.LambdaFunction(securityResponseAutomator, {
+          deadLetterQueue: automatorDlq,
+          retryAttempts: 1,
+          maxEventAge: cdk.Duration.hours(1),
+        }),
+      ],
+      description: 'Triggers automated response on HIGH/CRITICAL code review and pen test findings',
     });
 
     // -------------------------------------------------------
