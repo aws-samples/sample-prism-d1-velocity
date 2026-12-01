@@ -1,17 +1,12 @@
 import {
+  ConditionalCheckFailedException,
   DynamoDBClient,
   PutItemCommand,
 } from '@aws-sdk/client-dynamodb';
-import {
-  EventBridgeClient,
-  PutEventsCommand,
-} from '@aws-sdk/client-eventbridge';
 
 const dynamoClient = new DynamoDBClient({});
-const eventBridgeClient = new EventBridgeClient({});
 
 const EVENTS_TABLE = process.env.EVENTS_TABLE!;
-const EVENT_BUS_NAME = process.env.EVENT_BUS_NAME!;
 const GUARDRAIL_ID = process.env.GUARDRAIL_ID ?? '';
 
 interface SecurityFindingEvent {
@@ -36,8 +31,16 @@ interface SecurityFindingEvent {
  * Auto-responds to critical/high Security Agent findings.
  * Actions:
  * 1. Write "security penalty" to events table for eval gate consumption
- * 2. Emit SecurityCriticalFindingCount metric (triggers alarm)
- * 3. Log for SNS escalation (SNS topic wired via alarm action)
+ *    (idempotent: one row per finding, a redelivery is a no-op)
+ * 2. Log one line per finding: a warn (ACTION REQUIRED) only when the penalty
+ *    is new, an info line for a redelivery, an error if the write failed
+ *    (the error is rethrown: one Lambda retry, then the automator DLQ)
+ *
+ * This function must never publish to the event bus. Its trigger rule matches
+ * prism.d1.security.code_review / .pen_test on prism-d1-metrics, so any event
+ * it re-published with that shape re-triggered it forever (the 2026 loop).
+ * The SecurityCriticalFinding alarm metric is emitted by the metrics
+ * processor from the original finding event.
  */
 export async function handler(event: SecurityFindingEvent): Promise<void> {
   const detail = event.detail;
@@ -54,11 +57,9 @@ export async function handler(event: SecurityFindingEvent): Promise<void> {
     return;
   }
 
-  console.log(
-    `CRITICAL/HIGH security finding: ${finding.finding_id} (${severity}) - ${finding.title}`,
-  );
-
-  // 1. Write security penalty record for eval gate consumption
+  // 1. Write security penalty record for eval gate consumption.
+  // One row per finding: sk carries the finding id (several findings from one
+  // scan share a timestamp) and the condition makes redeliveries no-ops.
   const ttl = Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60; // 30 days
   try {
     await dynamoClient.send(
@@ -66,7 +67,7 @@ export async function handler(event: SecurityFindingEvent): Promise<void> {
         TableName: EVENTS_TABLE,
         Item: {
           pk: { S: `${detail.team_id}#${detail.repo}` },
-          sk: { S: `penalty#${detail.timestamp}` },
+          sk: { S: `penalty#${detail.timestamp}#${finding.finding_id}` },
           detail_type: { S: 'prism.d1.security.penalty' },
           finding_id: { S: finding.finding_id },
           data: {
@@ -83,45 +84,21 @@ export async function handler(event: SecurityFindingEvent): Promise<void> {
           },
           ttl: { N: ttl.toString() },
         },
-      }),
-    );
-    console.log(`Security penalty written for finding ${finding.finding_id}`);
-  } catch (err) {
-    console.error('Failed to write security penalty:', err);
-  }
-
-  // 2. Emit critical finding metric (triggers SecurityCriticalFinding alarm)
-  try {
-    const alertEvent = {
-      team_id: detail.team_id,
-      repo: detail.repo,
-      timestamp: detail.timestamp,
-      prism_level: 1,
-      metric: {
-        name: 'SecurityCriticalFindingCount',
-        value: 1,
-        unit: 'count',
-      },
-      security_agent_finding: finding,
-    };
-
-    await eventBridgeClient.send(
-      new PutEventsCommand({
-        Entries: [
-          {
-            Source: 'prism.d1.velocity',
-            DetailType: event['detail-type'],
-            EventBusName: EVENT_BUS_NAME,
-            Detail: JSON.stringify(alertEvent),
-          },
-        ],
+        ConditionExpression: 'attribute_not_exists(sk)',
       }),
     );
   } catch (err) {
-    console.error('Failed to emit critical finding alert:', err);
+    if (err instanceof ConditionalCheckFailedException) {
+      console.info(`Security penalty already recorded for finding ${finding.finding_id}, skipping`);
+      return;
+    }
+    // Rethrow so Lambda retries once (the write is idempotent) and then
+    // parks the event in the automator DLQ instead of losing the penalty.
+    console.error(`Failed to write security penalty for finding ${finding.finding_id}:`, err);
+    throw err;
   }
 
-  // 3. Log for operational awareness
+  // 2. Log once, only for a newly recorded finding
   console.warn(
     `ACTION REQUIRED: ${severity} security finding in ${detail.repo}: ${finding.title} (${finding.finding_id}). ` +
       `Phase: ${finding.phase}. Exploit validated: ${finding.exploit_validated}. ` +
