@@ -3,6 +3,7 @@ import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as eventsources from 'aws-cdk-lib/aws-lambda-event-sources';
+import * as destinations from 'aws-cdk-lib/aws-lambda-destinations';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -878,21 +879,23 @@ export class MetricsPipelineStack extends cdk.Stack {
     // re-publishing it caused an endless EventBridge -> Lambda loop.
     this.eventsTable.grantWriteData(securityResponseAutomator);
 
-    // No Lambda-side retry: the handler swallows its own write errors, so a
-    // retry would only follow a crash or timeout. Old events are dropped.
-    new lambda.EventInvokeConfig(this, 'SecurityResponseAutomatorInvokeConfig', {
-      function: securityResponseAutomator,
-      retryAttempts: 0,
-      maxEventAge: cdk.Duration.hours(1),
-    });
-
-    // Same encryption and retention as the metrics processor DLQ.
+    // Same encryption and retention as the metrics processor DLQ. Receives
+    // both EventBridge delivery failures and function failures.
     const automatorDlq = new sqs.Queue(this, 'SecurityResponseAutomatorDlq', {
       queueName: 'prism-d1-security-response-automator-dlq',
       encryption: sqs.QueueEncryption.KMS,
       encryptionMasterKey: prismKmsKey,
       retentionPeriod: cdk.Duration.days(14),
       enforceSSL: true,
+    });
+
+    // One Lambda-side retry (the penalty write is idempotent), then the event
+    // goes to the DLQ. Bounded like the metrics processor's.
+    new lambda.EventInvokeConfig(this, 'SecurityResponseAutomatorInvokeConfig', {
+      function: securityResponseAutomator,
+      retryAttempts: 1,
+      maxEventAge: cdk.Duration.hours(1),
+      onFailure: new destinations.SqsDestination(automatorDlq),
     });
 
     // Trigger automator on HIGH/CRITICAL security findings only. The

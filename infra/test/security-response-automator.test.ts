@@ -75,6 +75,13 @@ test('a repeat delivery hits the condition, does not throw, and logs no second w
   assert.equal(warn.mock.callCount(), 0);
 });
 
+test('a failed write is rethrown so Lambda retries and then parks it in the DLQ', async () => {
+  mock.method(DynamoDBClient.prototype, 'send', async () => {
+    throw new Error('ProvisionedThroughputExceededException');
+  });
+  await assert.rejects(handler(findingEvent('CRITICAL')), /ProvisionedThroughput/);
+});
+
 test('LOW finding writes nothing', async () => {
   await handler(findingEvent('LOW'));
   assert.equal(sent.length, 0);

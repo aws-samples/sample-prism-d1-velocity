@@ -89,7 +89,8 @@ test('automator has reserved concurrency and a bounded async invoke config', () 
   });
   template.hasResourceProperties('AWS::Lambda::EventInvokeConfig', {
     FunctionName: { Ref: automatorLogicalId() },
-    MaximumRetryAttempts: 0,
+    MaximumRetryAttempts: 1,
     MaximumEventAgeInSeconds: 3600,
+    DestinationConfig: { OnFailure: { Destination: Match.anyValue() } },
   });
 });

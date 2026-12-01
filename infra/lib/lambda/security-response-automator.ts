@@ -34,6 +34,7 @@ interface SecurityFindingEvent {
  *    (idempotent: one row per finding, a redelivery is a no-op)
  * 2. Log one line per finding: a warn (ACTION REQUIRED) only when the penalty
  *    is new, an info line for a redelivery, an error if the write failed
+ *    (the error is rethrown: one Lambda retry, then the automator DLQ)
  *
  * This function must never publish to the event bus. Its trigger rule matches
  * prism.d1.security.code_review / .pen_test on prism-d1-metrics, so any event
@@ -89,10 +90,12 @@ export async function handler(event: SecurityFindingEvent): Promise<void> {
   } catch (err) {
     if (err instanceof ConditionalCheckFailedException) {
       console.info(`Security penalty already recorded for finding ${finding.finding_id}, skipping`);
-    } else {
-      console.error(`Failed to write security penalty for finding ${finding.finding_id}:`, err);
+      return;
     }
-    return;
+    // Rethrow so Lambda retries once (the write is idempotent) and then
+    // parks the event in the automator DLQ instead of losing the penalty.
+    console.error(`Failed to write security penalty for finding ${finding.finding_id}:`, err);
+    throw err;
   }
 
   // 2. Log once, only for a newly recorded finding
