@@ -2,9 +2,10 @@
  * "Is this tool installed, and which version?" -- shared by workshop
  * verify-setup, codewatch's reviewer detection and the dashboard checklist.
  *
- * No shell: PATH is scanned directly and the version probe is argv-only.
+ * PATH is scanned directly; the version probe uses cross-spawn, which handles
+ * Windows .cmd shims.
  */
-import { spawnSync } from 'node:child_process';
+import spawn from 'cross-spawn';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { readJson, writePrivateJson } from './private-json.js';
@@ -29,7 +30,9 @@ export function findOnPath(binary: string, pathEnv: string | undefined = process
 
 /** First line of `<binary> <args>` (default `--version`), or null. */
 export function toolVersion(binary: string, args: string[] = ['--version']): string | null {
-  const r = spawnSync(binary, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  // One launcher for every platform: on Windows cross-spawn runs .cmd shims;
+  // on Linux and macOS it delegates to the normal Node spawn.
+  const r = spawn.sync(binary, args, { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] });
   if (r.error || r.status !== 0) return null;
   return ((r.stdout || r.stderr || '').trim().split('\n')[0] || '').trim() || null;
 }

@@ -12,6 +12,7 @@ import { platform, homedir } from 'node:os';
 import { existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { run, runInteractive, type RunResult } from '../../utils/exec.js';
+import { findOnPath } from '../../utils/tool-check.js';
 import { withPrivateTemp } from '../../utils/tempfile.js';
 import {
   CRON_MARKER, PLIST_LABEL, SCHTASK_NAME, otelLogDir, otelLogFile, codeburnSyncConfigPath,
@@ -41,11 +42,10 @@ const BACKFILL_SINCE = '30d';
 
 // ---- Scheduler helpers per OS ----
 
-export function getCodeburnPath(): string | null {
-  const result = platform() === 'win32'
-    ? run('where', ['codeburn'])
-    : run('which', ['codeburn']);
-  return result.ok ? result.stdout.split('\n')[0].trim() : null;
+export function getCodeburnPath(pathEnv: string | undefined = process.env.PATH): string | null {
+  // The executable on PATH. On Windows this is the .cmd shim, never the
+  // extensionless npm shell script `where codeburn` prints first.
+  return findOnPath('codeburn', pathEnv);
 }
 
 // ---- Linux: user crontab ----
@@ -672,9 +672,7 @@ async function ensureCodeburn(opts: CodeburnOptions, d: CodeburnDeps): Promise<s
     }
   }
   d.log(`  Running: ${INSTALL_CMD}`);
-  // shortcut: argv `npm` does not resolve npm.cmd on Windows, so the install
-  // fails there and the hint below asks the user to run it; add a shell-free
-  // npm.cmd path if Windows users hit this often.
+  // cross-spawn resolves npm.cmd on Windows and keeps the argv free of a shell.
   if (!d.runInteractive('npm', CODEBURN_INSTALL_ARGS)) {
     d.error(`Error: "${INSTALL_CMD}" failed. Run it yourself, then re-run ${ENABLE_CODEBURN_CMD}.`);
     return 1;

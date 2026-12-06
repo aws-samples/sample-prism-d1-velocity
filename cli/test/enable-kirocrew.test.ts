@@ -35,8 +35,10 @@ function bundle(version = '0.2.2'): string {
 /** A folder holding an executable `kirocrew` (never run: deps.run is faked). */
 function kcBin(): string {
   const d = tmp('prism-kc-bin-');
-  writeFileSync(join(d, 'kirocrew'), '#!/bin/sh\nexit 0\n');
-  chmodSync(join(d, 'kirocrew'), 0o755);
+  const name = process.platform === 'win32' ? 'kirocrew.cmd' : 'kirocrew';
+  const bin = join(d, name);
+  writeFileSync(bin, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n');
+  chmodSync(bin, 0o755);
   return d;
 }
 
@@ -106,10 +108,36 @@ test('kirocrew missing: says so with the install docs, exits 1, changes nothing'
 test('kirocrew in ~/.local/bin is found when PATH lacks it', () => {
   const home = tmp('prism-kc-home-');
   mkdirSync(join(home, '.local', 'bin'), { recursive: true });
-  writeFileSync(join(home, '.local', 'bin', 'kirocrew'), '#!/bin/sh\n');
-  chmodSync(join(home, '.local', 'bin', 'kirocrew'), 0o755);
-  assert.equal(findKirocrew('', home), join(home, '.local', 'bin', 'kirocrew'));
+  const name = process.platform === 'win32' ? 'kirocrew.cmd' : 'kirocrew';
+  const bin = join(home, '.local', 'bin', name);
+  writeFileSync(bin, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n');
+  chmodSync(bin, 0o755);
+  const found = findKirocrew('', home);
+  assert.equal(found && found.toLowerCase(), bin.toLowerCase());
   assert.equal(findKirocrew('', tmp('prism-kc-empty-')), null);
+});
+
+test('kirocrew in the KiroCrew shim folder is found when PATH lacks it', () => {
+  const home = tmp('prism-kc-home-');
+  const dir = join(home, '.kiro', 'crew', 'kirocrew-bin');
+  mkdirSync(dir, { recursive: true });
+  const name = process.platform === 'win32' ? 'kirocrew.cmd' : 'kirocrew';
+  const bin = join(dir, name);
+  writeFileSync(bin, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n');
+  chmodSync(bin, 0o755);
+  const found = findKirocrew('', home);
+  assert.equal(found && found.toLowerCase(), bin.toLowerCase());
+});
+
+test('kirocrew in the Windows app Scripts folder is found when PATH lacks it', { skip: process.platform !== 'win32' }, () => {
+  const home = tmp('prism-kc-home-');
+  const local = join(home, 'AppData', 'Local');
+  const dir = join(local, 'KiroCrew', 'resources', 'backend-dist', 'kirocrew-backend', 'Scripts');
+  mkdirSync(dir, { recursive: true });
+  const bin = join(dir, 'kirocrew.cmd');
+  writeFileSync(bin, '@echo off\r\n');
+  const found = findKirocrew('', home, { LOCALAPPDATA: local });
+  assert.equal(found && found.toLowerCase(), bin.toLowerCase());
 });
 
 test('not installed: copies the bundle without tests, data or caches, installs, then enables', async () => {

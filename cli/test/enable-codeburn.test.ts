@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RunResult } from '../src/utils/exec.js';
-import { codeburnVersionOk, enableCodeburn, INSTALL_CMD, runEnableCodeburn, systemdInstallSchedule, systemdRemoveSchedule, systemdUnits, type CodeburnDeps } from '../src/commands/enable/codeburn.js';
+import { codeburnVersionOk, enableCodeburn, getCodeburnPath, INSTALL_CMD, runEnableCodeburn, systemdInstallSchedule, systemdRemoveSchedule, systemdUnits, type CodeburnDeps } from '../src/commands/enable/codeburn.js';
 import alias, { DEPRECATION } from '../src/commands/bootstrapper/setup-otel-sync.js';
 import { machineChecks } from '../src/dashboard/setup.js';
 import { crontabLines, sameSyncUrl, syncUrlKey, systemdTimerExists } from '../src/utils/otel-sync-schedule.js';
@@ -79,6 +79,17 @@ test('codeburn version gate compares numerically', () => {
   assert.equal(codeburnVersionOk('1.9.5'), true, 'the old check rejected any x.9.<16');
   assert.equal(codeburnVersionOk('0.9.15'), false);
   assert.equal(codeburnVersionOk('0.8.99'), false);
+});
+
+test('codeburn on PATH resolves to its executable shim (never the extensionless npm script on Windows)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'prism-cb-bin-'));
+  const name = process.platform === 'win32' ? 'codeburn.cmd' : 'codeburn';
+  const bin = join(dir, name);
+  if (process.platform === 'win32') writeFileSync(join(dir, 'codeburn'), '#!/bin/sh\n', 'utf8');
+  writeFileSync(bin, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n');
+  chmodSync(bin, 0o755);
+  const found = getCodeburnPath(dir);
+  assert.equal(found && found.toLowerCase(), bin.toLowerCase());
 });
 
 test('enable codeburn: fresh setup runs sync setup, backfill, schedule and status', async () => {

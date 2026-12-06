@@ -1,5 +1,5 @@
 /**
- * Shell-free command execution for the bootstrapper commands.
+ * Argv-based command execution for the bootstrapper commands.
  *
  * Why this module exists:
  *
@@ -18,10 +18,9 @@
  * value that is interpolated into a larger quoted string is a losing game:
  * the escaping has to be correct at every nesting level, forever.
  *
- * Passing argv directly removes the shell from the picture entirely, so there
- * is no metacharacter layer left to escape. That also means JSON documents
- * need no outer quoting -- each is exactly one argv element, however many
- * spaces, quotes, or newlines it contains.
+ * Passing argv as an array keeps shell syntax out of caller data. On Windows,
+ * cross-spawn runs .cmd/.bat shims through cmd.exe and escapes each argument;
+ * callers never build a shell command string from user input.
  *
  * Consequence for callers: there is no shell, so shell features do not work.
  * No pipes, globs, `&&`, redirection, or `$VAR` expansion. Anything that
@@ -29,7 +28,7 @@
  * since each of those was also an injection vector.
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import spawn from 'cross-spawn';
 
 export interface RunResult {
   ok: boolean;
@@ -38,7 +37,7 @@ export interface RunResult {
 }
 
 /**
- * Runs `file` with `args` and no shell.
+ * Runs `file` with `args`, without the caller building a shell command string.
  *
  * Each element of `args` is passed to the process verbatim, so callers must
  * split their own arguments -- `run('aws', ['iam', 'get-role', '--role-name',
@@ -70,14 +69,26 @@ export function run(file: string, args: string[], extraEnv?: Record<string, stri
     }
   }
   try {
-    const stdout = execFileSync(file, args, {
+    // One launcher for every platform. On Windows cross-spawn runs .cmd shims
+    // through cmd.exe with each argv value escaped; elsewhere it delegates to
+    // Node's normal spawn.
+    const r = spawn.sync(file, args, {
       encoding: 'utf8',
       stdio: ['pipe', 'pipe', 'pipe'],
       env,
-      // A timed-out child is killed and comes back as ok: false.
       ...(timeoutMs ? { timeout: timeoutMs } : {}),
-    }).trim();
-    return { ok: true, stdout, stderr: '' };
+    });
+    if (r.error) {
+      const e = r.error as NodeJS.ErrnoException & { stderr?: string };
+      e.stderr = typeof r.stderr === 'string' ? r.stderr : '';
+      throw e;
+    }
+    if (r.status !== 0) {
+      const e = new Error(`Command failed: ${file} ${args.join(' ')}`) as Error & { stderr?: string };
+      e.stderr = typeof r.stderr === 'string' ? r.stderr : '';
+      throw e;
+    }
+    return { ok: true, stdout: String(r.stdout ?? '').trim(), stderr: '' };
   } catch (err: any) {
     return { ok: false, stdout: '', stderr: (err.stderr || err.message || '').trim() };
   }
@@ -90,12 +101,8 @@ export function run(file: string, args: string[], extraEnv?: Record<string, stri
  * prompt the user has to see and answer. Returns whether the child exited 0.
  */
 export function runInteractive(file: string, args: string[]): boolean {
-  try {
-    execFileSync(file, args, { stdio: 'inherit', env: process.env });
-    return true;
-  } catch {
-    return false;
-  }
+  const r = spawn.sync(file, args, { stdio: 'inherit', env: process.env });
+  return !r.error && r.status === 0;
 }
 
 /**
@@ -104,7 +111,7 @@ export function runInteractive(file: string, args: string[]): boolean {
  * spawn failure or a signal kill is 1.
  */
 export function runStreaming(file: string, args: string[]): number {
-  const r = spawnSync(file, args, { stdio: 'inherit', env: process.env });
+  const r = spawn.sync(file, args, { stdio: 'inherit', env: process.env });
   if (r.error) return (r.error as NodeJS.ErrnoException).code === 'ENOENT' ? 127 : 1;
   return r.status ?? 1;
 }

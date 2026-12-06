@@ -114,8 +114,12 @@ test('codewatch counts (B7): the footer and the Codewatch card name the same two
 
 test('codeburn export failure (B5): codeburn\'s stderr line, never the argv, the binary path or the temp file', async () => {
   const dir = tmp('cb');
-  const bin = join(dir, 'codeburn');
-  writeFileSync(bin, '#!/bin/sh\necho "codeburn: no data directory found" >&2\nexit 1\n');
+  const script = join(dir, 'codeburn.cjs');
+  const bin = join(dir, process.platform === 'win32' ? 'codeburn.cmd' : 'codeburn');
+  writeFileSync(script, "console.error('codeburn: no data directory found'); process.exit(1);\n");
+  writeFileSync(bin, process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+    : `#!/bin/sh\n"${process.execPath}" "${script}" "$@"\n`);
   chmodSync(bin, 0o755);
   await assert.rejects(realCodeburnExport(bin)(['--from', '2026-11-01']), (e: Error) => {
     assert.equal(e.message, 'codeburn: no data directory found');
@@ -133,6 +137,29 @@ test('codeburn export failure (B5): codeburn\'s stderr line, never the argv, the
   assert.equal(exportFailure({ killed: true, signal: 'SIGTERM' }, null), 'codeburn did not answer within 60 s');
   assert.equal(exportFailure(Object.assign(new Error("ENOENT: no such file or directory, mkdtemp '/home/demo/tmp/prism-dash-cb-XXXXXX'"), { code: 'ENOENT', syscall: 'mkdtemp' }), null), 'could not use a temp file for the export (ENOENT)');
   assert.equal(exportFailure(Object.assign(new Error('spawn /opt/bin/codeburn ENOENT'), { code: 'ENOENT', syscall: 'spawn /opt/bin/codeburn' }), null), 'codeburn could not be started');
+  assert.equal(exportFailure(Object.assign(new Error('spawn C:\\npm\\codeburn.CMD EINVAL'), { code: 'EINVAL', syscall: 'spawn C:\\npm\\codeburn.CMD' }), null), 'codeburn could not be started');
+});
+
+test('codeburn export: a platform shim writes the export', async () => {
+  const dir = tmp('cbcmd');
+  const script = join(dir, 'export.cjs');
+  const win = process.platform === 'win32';
+  const cmd = join(dir, win ? 'codeburn.cmd' : 'codeburn');
+  writeFileSync(script, `
+const fs = require('node:fs');
+const a = process.argv.slice(2);
+fs.writeFileSync(a[a.indexOf('-o') + 1], JSON.stringify({
+  schema: 'codeburn.export.v3', currency: { code: 'USD' },
+  summary: [{ cost: 1, apiCalls: 2, sessions: 1 }], periods: [], projects: [],
+}));
+`);
+  writeFileSync(cmd, win
+    ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+  chmodSync(cmd, 0o755);
+  const j = await realCodeburnExport(cmd)(['--from', '2026-12-01', '--to', '2026-12-05']);
+  assert.equal(j.schema, 'codeburn.export.v3');
+  assert.equal(j.summary[0].cost, 1);
 });
 
 // ---------------------------------------------------------------- B10: the update check turned off
