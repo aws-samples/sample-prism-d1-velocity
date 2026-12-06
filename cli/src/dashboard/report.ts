@@ -9,16 +9,14 @@
  * section projects rule id and location only.
  */
 import { basename } from 'node:path';
-import { readResultEntries, type Finding, type PrismResult, type ResultEntry, type Severity } from '../codewatch/results.js';
+import { readRepoResultEntries, RESULT_ID_RE, type ResultStoreOptions } from '../codewatch/result-store.js';
+import { type Finding, type PrismResult, type ResultEntry, type Severity } from '../codewatch/results.js';
 import { attributeFindings, Blamer, collectCommits, expandRange, readLog, type CommitFinding, type LogEntry, type SecretScanState } from './commits.js';
-
-/** Shape of a result id. Checked before the listing lookup, which is what actually decides. */
-const ID_SHAPE = /^[A-Za-z0-9_-]{1,120}$/;
 
 /** The listing entry whose id equals `id`, or null. Unknown, malformed and traversal ids all return null. */
 export function findResultById(repoRoot: string, id: string, entries?: ResultEntry[]): ResultEntry | null {
-  if (typeof id !== 'string' || !ID_SHAPE.test(id)) return null;
-  return (entries ?? readResultEntries(repoRoot)).find((e) => e.id === id) ?? null;
+  if (typeof id !== 'string' || !RESULT_ID_RE.test(id)) return null;
+  return (entries ?? readRepoResultEntries(repoRoot)).find((e) => e.id === id) ?? null;
 }
 
 const isReview = (r: PrismResult) => r.kind === 'review' && r.hook === 'pre-push';
@@ -333,9 +331,9 @@ export function renderReportHtml(r: ScanReport, opts: HtmlOptions = {}): string 
 }
 
 /** Finds `id` in any of `repos` and builds its report; null when unknown or not a review. */
-export function reportFromRepos(repos: string[], id: string): ScanReport | null {
+export function reportFromRepos(repos: string[], id: string, store: ResultStoreOptions = {}): ScanReport | null {
   for (const repo of repos) {
-    const entries = readResultEntries(repo);
+    const entries = readRepoResultEntries(repo, store);
     const hit = findResultById(repo, id, entries);
     if (!hit) continue;
     if (!isReview(hit.result) || !hit.result.commit) return null;

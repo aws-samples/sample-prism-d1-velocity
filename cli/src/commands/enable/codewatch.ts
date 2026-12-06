@@ -212,7 +212,7 @@ export default {
 
     console.log('\n  pre-commit  gitleaks protect --staged. BLOCKS the commit on a finding.');
     console.log('  pre-push    reviews the branch diff against its upstream. Report only; never blocks.');
-    console.log(`  Results     .prism/results/*.json (gitignored)`);
+    console.log(`  Results     ~/.prism/results/repos/<repo-key>/*.json (legacy .prism/results/ is still read)`);
     console.log(`  Override    git config ${REVIEWER_GIT_CONFIG_KEY} <kiro|claude>   (this clone only)`);
     console.log('  Model       prism-cli enable codewatch --model <id|auto>   (eval.model; the CI gate reads it from the base branch)');
     console.log(`  Opt out     git config ${OPT_OUT_KEY} false   (this repo; add --global for every repo)`);
@@ -300,7 +300,7 @@ function globalAction(opts: { reviewer?: string; model?: string; uninstall?: boo
   if (!findOnPath('gitleaks')) console.log(`\n! gitleaks is not on PATH; commits are allowed but not scanned. Install it: ${gitleaksInstallHint()}`);
   if (!findOnPath('prism-cli')) console.log('\n! prism-cli is not on PATH. The hooks call it; install with: npm i -g @prism-d1/cli');
   console.log('\n  Every repo now runs codewatch, then its own .git/hooks (exit codes pass through).');
-  console.log('  Results go to each repo\'s .prism/results/ (excluded locally via .git/info/exclude).');
+  console.log('  Results go to ~/.prism/results/repos/<repo-key>/ (legacy .prism/results/ is still read).');
   console.log(`  Opt a repo out:  git config ${OPT_OUT_KEY} false`);
   console.log('  Not covered:     repos that set their own core.hooksPath (husky and similar)');
   console.log('  Remove:          prism-cli enable codewatch --global --uninstall');

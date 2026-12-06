@@ -16,7 +16,8 @@
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import type { Finding, Severity } from '../utils/audit.js';
-import { readResultEntries, RESULTS_DIR, type PrismResult, type ResultEntry } from '../codewatch/results.js';
+import { readResultsForRoot, resultEntryPath } from '../codewatch/result-store.js';
+import type { PrismResult, ResultEntry } from '../codewatch/results.js';
 import { last4, loadConnection, type SavedConnection } from '../aws/connection.js';
 import { SECTIONS } from '../aws/check.js';
 import { buildRecommendations, indeterminateCause, RETIRED_IDS, skippedSections, type IndeterminateCause, type SectionAdvice } from '../aws/recommend.js';
@@ -27,7 +28,7 @@ import { tildeHome } from './payload.js';
 
 export const BASELINE_SCHEMA = 'prism.accountguard.v1';
 export const baselinePath = (home: string) => join(home, '.prism', 'accountguard.json');
-const runKey = (root: string, id: string) => createHash('sha256').update(resolve(root, RESULTS_DIR, id)).digest('hex').slice(0, 16);
+const runKey = (entry: ResultEntry, root: string) => createHash('sha256').update(resultEntryPath(entry, root).replace(/\.json$/, '')).digest('hex').slice(0, 16);
 const targetKey = (account: string, region: string) => `${account}/${region}`;
 
 export interface AccountGuardDeps {
@@ -45,13 +46,14 @@ export interface AccountGuardDeps {
 interface Run { key: string; root: string; entry: ResultEntry; result: PrismResult }
 
 /** Full runs (no --section) for the account and region, newest first. A --section run is never read as "the rest passed". */
-export function runsFor(roots: string[], account: string, region: string, read: (root: string) => ResultEntry[] = readResultEntries): Run[] {
+export function runsFor(roots: string[], account: string, region: string, read?: (root: string) => ResultEntry[], home?: string): Run[] {
+  const readOne = read ?? ((root: string) => readResultsForRoot(root, { home }));
   const out: Run[] = [];
   for (const root of new Set(roots)) {
-    for (const entry of read(root)) {
+    for (const entry of readOne(root)) {
       const c = entry.result.kind === 'aws-check' ? entry.result.aws_check : undefined;
       if (!c || c.account !== account || c.region !== region || skippedSections(entry.result).length) continue;
-      out.push({ key: runKey(root, entry.id), root, entry, result: entry.result });
+      out.push({ key: runKey(entry, root), root, entry, result: entry.result });
     }
   }
   return out.sort((a, b) => b.result.started_at.localeCompare(a.result.started_at));
@@ -68,7 +70,7 @@ function markedBaseline(home: string, account: string, region: string): string |
 export function baselineRun(home: string, runs: Run[], account: string, region: string): { run: Run; how: 'first run' | 'marked' } | null {
   if (!runs.length) return null;
   const mark = markedBaseline(home, account, region);
-  const marked = mark ? runs.find((r) => resolve(r.root, RESULTS_DIR, `${r.entry.id}.json`) === mark) : undefined;
+  const marked = mark ? runs.find((r) => resultEntryPath(r.entry, r.root) === mark) : undefined;
   return marked ? { run: marked, how: 'marked' } : { run: runs[runs.length - 1], how: 'first run' };
 }
 
@@ -127,7 +129,7 @@ export async function accountGuardView(d: AccountGuardDeps): Promise<AccountGuar
   const connection = { profile: c.profile, region: c.region, account4: last4(c.account), alias: c.alias, verifiedAt: c.verifiedAt, scope: c.scope, path: tildeHome(c.path, d.home) };
   const flags = ['--profile', c.profile, '--region', c.region];
   const commands = { check: 'cd ~ && ' + displayCommand([...ACTIONS['accountguard-check'].args, ...flags]), recommend: 'cd ~ && ' + displayCommand([...ACTIONS['accountguard-recommend'].args, ...flags]) };
-  const runs = runsFor(await d.roots(), c.account, c.region, d.read);
+  const runs = runsFor(await d.roots(), c.account, c.region, d.read, d.home);
   if (!runs.length) return { ...empty, connection, commands };
   const L = runs[0], info = L.result.aws_check!;
   const b = baselineRun(d.home, runs, c.account, c.region)!;
@@ -164,7 +166,7 @@ export async function setBaseline(d: AccountGuardDeps, body: unknown): Promise<A
     const file = baselinePath(d.home);
     const prev = readJson(file);
     const baselines = prev && prev.schema === BASELINE_SCHEMA && prev.baselines && typeof prev.baselines === 'object' ? prev.baselines : {};
-    baselines[targetKey(c.account, c.region)] = { result: resolve(run.root, RESULTS_DIR, `${run.entry.id}.json`), marked_at: (d.now ?? (() => new Date()))().toISOString() };
+    baselines[targetKey(c.account, c.region)] = { result: resultEntryPath(run.entry, run.root), marked_at: (d.now ?? (() => new Date()))().toISOString() };
     writePrivateJson(file, { schema: BASELINE_SCHEMA, baselines });
     return { run: run.key };
   });

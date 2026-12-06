@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import type { AwsResult } from '../src/utils/aws.js';
 import {
   credentialSource, DEPLOY_NOTICE, enableSecurity, isWriteCall, listsBucket, NO_REGION_MESSAGE, PARAM_AGENT_SPACE, PARAM_SCAN_BUCKET, PARAM_SERVICE_ROLE,
-  PIPELINE_STACK, resolveRegion, STANDALONE_STACK, type CdkEnv, type Deps, type SecurityOptions,
+  cdkSpawn, npmInstall, PIPELINE_STACK, resolveRegion, STANDALONE_STACK, type CdkEnv, type Deps, type SecurityOptions,
 } from '../src/security/setup.js';
 import { codeReviewTitle, repoIdFromRemote, repoSlug } from '../src/security/repo.js';
 import { categorize, diffTemplates } from '../src/security/cfn-diff.js';
@@ -1184,3 +1184,27 @@ test('--repo in another region: this repo gets the override, the machine default
     assert.match(h.out(), /Kept ~\/\.prism\/security\.json as it was: --repo sets up this repo only \(pass --replace to change the machine default\)\./);
   } finally { h.cleanup(); }
 }));
+test('npm install and CDK launch resolve Windows shims', () => {
+  const root = mkdtempSync(join(tmpdir(), 'prism-launch-'));
+  const bin = mkdtempSync(join(tmpdir(), 'prism-launch-bin-'));
+  const marker = join(root, 'ran.txt');
+  try {
+    if (process.platform === 'win32') {
+      writeFileSync(join(bin, 'npm.cmd'), `@echo off\r\necho npm>"${marker}"\r\n`);
+      writeFileSync(join(bin, 'cdk.cmd'), `@echo off\r\necho cdk>>"${marker}"\r\n`);
+    } else {
+      writeFileSync(join(bin, 'npm'), `#!/bin/sh\necho npm > '${marker}'\n`);
+      writeFileSync(join(bin, 'cdk'), `#!/bin/sh\necho cdk >> '${marker}'\n`);
+      chmodSync(join(bin, 'npm'), 0o755);
+      chmodSync(join(bin, 'cdk'), 0o755);
+    }
+    const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ''}` };
+    npmInstall(root, env);
+    const r = cdkSpawn(join(bin, 'cdk'), [], { cwd: root, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(readFileSync(marker, 'utf8').trim().split(/\r?\n/).map((l) => l.trim()), ['npm', 'cdk']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  }
+});

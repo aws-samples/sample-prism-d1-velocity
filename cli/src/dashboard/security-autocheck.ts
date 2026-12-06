@@ -31,7 +31,8 @@
  * and with a doubling backoff after a failed check.
  */
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
-import { readResultEntries, type ResultEntry } from '../codewatch/results.js';
+import { readResultsForRoot } from '../codewatch/result-store.js';
+import type { ResultEntry } from '../codewatch/results.js';
 import { EXIT_PENDING } from '../security/errors.js';
 import { maskHome, redact } from '../utils/redact.js';
 import { displayCommand, type ScanRepo, type SpawnFn } from './actions.js';
@@ -95,7 +96,7 @@ function jobIdOf(e: ResultEntry): string | null {
  * Every pending job in these repos (one per job: a verdict for the same job elsewhere wins, as on the page), and
  * every pentest whose cleanup is under way. Local files only.
  */
-export function pendingJobsIn(repos: ScanRepo[], read: (root: string) => ResultEntry[] = readResultEntries): PendingJob[] {
+export function pendingJobsIn(repos: ScanRepo[], read: (root: string) => ResultEntry[] = (root) => readResultsForRoot(root)): PendingJob[] {
   const out: PendingJob[] = [];
   for (const repo of repos) {
     for (const e of runEntries(read(repo.path))) {
@@ -201,7 +202,7 @@ export class SecurityAutoCheck {
    * (its stack kept for Clean up); a new phase or a change of state redraws the page. Returns how many still deploy.
    */
   private sweepDeploys(repos: ScanRepo[]): number {
-    const read = this.d.read ?? readResultEntries;
+    const read = this.d.read ?? ((root: string) => readResultsForRoot(root));
     const now = new Date(this.now());
     const seen: string[] = [];
     let changed = 0;

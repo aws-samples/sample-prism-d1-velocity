@@ -16,6 +16,8 @@ import {
 import { USAGE_CACHE_SCHEMA, USAGE_TTL_MS as CACHE_TTL } from '../src/dashboard/usage-cache.js';
 import { localDate } from '../src/dashboard/usage.js';
 import { RESULTS_DIR } from '../src/codewatch/results.js';
+import { makeResult } from '../src/codewatch/results.js';
+import { writeRepoResult } from '../src/codewatch/result-store.js';
 
 const CLI_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const NOW = new Date('2026-11-12T15:00:00');
@@ -182,6 +184,17 @@ test('--json shows the model and the files it read', () => {
   assert.equal(j.usage.state, 'missing');
   assert.equal(j.rows[0].line, `PRISM r · 1 high · ${USAGE_HINT}`);
   assert.equal(JSON.parse(run('nope', { json: true })).input, 'missing or not JSON');
+});
+
+test('central review results are read with legacy local results', () => {
+  const home = tmp('prism-sl-central-');
+  const dir = repo('r');
+  writeRepoResult(dir, makeResult({
+    kind: 'review', hook: 'pre-push', tool: 'kiro', status: 'findings', branch: 'main',
+    started_at: '2026-11-12T12:00:00.000Z', finished_at: '2026-11-12T12:00:01.000Z',
+    findings: [{ severity: 'high', category: 'security', rule: 'r', file: 'a', line: 1, message: 'm' }],
+  }), undefined, { home });
+  assert.equal(readReview(dir, 'main', home)!.high, 1);
 });
 
 test('newest review is chosen by the timestamp in the file name, not the listing order', () => {

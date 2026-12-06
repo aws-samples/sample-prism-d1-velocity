@@ -21,7 +21,7 @@ import { agentText, bypassReason, DENY_TAIL, noticeOnce, pushGateOn, gitCalls, i
 import { globToRegExp, matchesAny, parseDiff, readBlobs, snapshotTree } from '../src/codewatch/harness/diff.js';
 import { loadState, recordBaseline, sanitizeSession, statePath } from '../src/codewatch/harness/state.js';
 import { readHarnessConfig } from '../src/codewatch/config.js';
-import { readResults } from '../src/codewatch/results.js';
+import { readRepoResults } from '../src/codewatch/result-store.js';
 import { isSafeRelPath, scanFiles } from '../src/codewatch/gitleaks.js';
 import { collectCodewatch } from '../src/dashboard/codewatch.js';
 import { callTool, TOOLS } from '../src/mcp/tools.js';
@@ -74,6 +74,7 @@ interface Rig {
  */
 function rig(): Rig {
   const dir = tmp('repo');
+  process.env.PRISM_RESULTS_DIR = join(tmp('results'), 'store');
   git(dir, 'init', '-q', '-b', 'main', `--template=${tmp('tpl')}`);
   writeFileSync(join(dir, 'README.md'), '# x\n');
   mkdirSync(join(dir, 'src'));
@@ -181,11 +182,11 @@ test('verdict schema: versioned, every field present, exit codes 0/3/4', () => {
   assert.equal(exitCodeFor({ ...v, verdict: 'pass' }), 0);
   assert.equal(exitCodeFor({ ...v, verdict: 'stop' }), 4);
 
-  const res = readResults(r.dir).find((x) => x.kind === 'agent-harness')!;
+  const res = readRepoResults(r.dir).find((x) => x.kind === 'agent-harness')!;
   assert.equal(res.hook, 'agent');
   assert.equal(res.harness?.verdict, 'fix');
   assert.equal(res.harness?.blocking_findings, 1);
-  assert.ok(v.result_path && v.result_path.startsWith('.prism/results/') && v.result_path.endsWith('-agent-harness.json'));
+  assert.ok(v.result_path && v.result_path.includes('repos') && v.result_path.endsWith('-agent-harness.json'));
   // State and results stay out of git.
   assert.equal(git(r.dir, 'status', '--porcelain', '--', '.prism'), '');
 });
@@ -262,7 +263,7 @@ test('missing gitleaks: warning, secrets_scanned false, the review still decides
   assert.deepEqual(v.secrets, []);
   assert.equal(v.verdict, 'pass');
   assert.ok(v.warnings.some((w) => /secrets not scanned/.test(w) && /gitleaks/.test(w)), v.warnings.join('|'));
-  assert.equal(readResults(r.dir)[0].harness?.secrets_scanned, false);
+  assert.equal(readRepoResults(r.dir)[0].harness?.secrets_scanned, false);
   r.reply([finding('src/a.ts', 1)]);
   r.write('src/a.ts', 'y\n');
   assert.equal(runHarnessReview(r.opts({ gitleaksBin: join(r.dir, 'no-such-gitleaks') })).verdict, 'fix');
@@ -320,7 +321,7 @@ test('empty diff: pass at once, no gitleaks, no reviewer, no result', () => {
   const v = runHarnessReview(r.opts({ session: 's1' }));
   assert.equal(v.verdict, 'pass');
   assert.deepEqual(r.calls(), []);
-  assert.equal(readResults(r.dir).length, 0);
+  assert.equal(readRepoResults(r.dir).length, 0);
 });
 
 test('docs-only diff: gitleaks only', () => {
@@ -539,7 +540,7 @@ test('fail open: missing reviewer, crash after one retry, timeout; unparseable o
   assert.equal(twice.fail_open, true);
   assert.equal(twice.reviewer?.attempts, 2);
   assert.equal(twice.human_why, 'reviewer-failed');
-  assert.equal(readResults(r.dir).at(-1)?.harness?.fail_open, true);
+  assert.equal(readRepoResults(r.dir).at(-1)?.harness?.fail_open, true);
   assert.equal(r.calls().filter((c) => c === 'reviewer').length, 2);
   assert.match(readFileSync(join(dirname(r.log), 'last-prompt.txt'), 'utf8'), /previous reply was not valid JSON/);
 
@@ -1045,7 +1046,7 @@ test('push gate: no upstream and no origin/HEAD still reviews the commits, again
   }
   const v = runHarnessReview(r.opts({ event: 'pre-push', scope: 'branch', push: { remote: 'origin', src: 'main', dst: 'main', unknown: null } }));
   assert.ok(!v.warnings.some((w) => /uncommitted changes only/.test(w)), v.warnings.join('|'));
-  assert.equal(readResults(r.dir).at(-1)?.upstream, 'origin/main');
+  assert.equal(readRepoResults(r.dir).at(-1)?.upstream, 'origin/main');
 });
 
 test('push gate: a first push to an empty remote reviews the whole tree', () => {
@@ -1069,7 +1070,7 @@ test('push gate: `git push -u origin feat` on a new branch reviews the branch ag
   r.leaks([leak('src/k.ts', 1)]);
   const out = JSON.parse(runClaudeHook('pre-push', pushIn(r, 'git push -u origin feat'), pushDeps(r)));
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-  assert.equal(readResults(r.dir).at(-1)?.upstream, 'origin/main');
+  assert.equal(readRepoResults(r.dir).at(-1)?.upstream, 'origin/main');
 });
 
 test('push gate: commits on no remote are reviewed when no remote branch matches', () => {
@@ -1123,7 +1124,7 @@ test('the git pre-push hook reviews a first push with no upstream instead of ski
   try {
     assert.equal(runPrePush({ repoRoot: r.dir, stdin: `refs/heads/main ${head} refs/heads/main ${zero}\n`, remote: 'origin', pathEnv: r.bin, log: () => {} }), 0);
   } finally { process.chdir(prev); }
-  const rev = readResults(r.dir).find((x) => x.kind === 'review' && x.hook === 'pre-push');
+  const rev = readRepoResults(r.dir).find((x) => x.kind === 'review' && x.hook === 'pre-push');
   assert.ok(rev && rev.status !== 'skipped', JSON.stringify(rev?.reason));
   assert.equal(rev!.upstream, 'origin/main');
 });

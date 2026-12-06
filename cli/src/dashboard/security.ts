@@ -3,7 +3,8 @@
  * `prism-cli security code-review` and `security findings` write to
  * .prism/results/. Local files only; no AWS calls.
  */
-import { readResults, type PrismResult } from '../codewatch/results.js';
+import { readResultsForRoot } from '../codewatch/result-store.js';
+import type { PrismResult } from '../codewatch/results.js';
 import { firstParagraph } from '../security/threat-model.js';
 import { PENDING_STALE_MS } from '../security/review.js';
 import type { CheckLookup } from './security-runs.js';
@@ -175,7 +176,7 @@ export function latestPentest(results: PrismResult[]): PrismResult | null {
   return all[0] ?? null;
 }
 
-export function collectSecurity(repos: { name: string; path: string; current: boolean }[], read: (root: string) => PrismResult[] = readResults, now: Date = new Date(), lookup?: CheckLookup): SecurityPanel {
+export function collectSecurity(repos: { name: string; path: string; current: boolean }[], read: (root: string) => PrismResult[] = (root) => readResultsForRoot(root).map((e) => e.result), now: Date = new Date(), lookup?: CheckLookup): SecurityPanel {
   const checkOf = (r: PrismResult | null | undefined, type: Parameters<CheckLookup>[0], job: string | undefined) => (r && r.status === 'pending' && job && lookup ? lookup(type, job) : null);
   const rows: SecurityRepoRow[] = [];
   const pentests: SecurityPentestRow[] = [];

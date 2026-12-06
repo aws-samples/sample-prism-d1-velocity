@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { ADAPTERS, detectReviewers, resolveReviewer, extractReviewJson } from '../src/codewatch/reviewers/index.js';
 import { gitleaksInstallHint, parseGitleaksReport, runPreCommit } from '../src/codewatch/gitleaks.js';
 import { makeResult, readResults, resultFileName, writeResult, RESULTS_DIR, REASON_GITLEAKS_MISSING } from '../src/codewatch/results.js';
+import { readRepoResults } from '../src/codewatch/result-store.js';
 import { runPrePush, parsePushInput, reviewTarget } from '../src/codewatch/prepush.js';
 import { NO_REMOTE_LABEL } from '../src/codewatch/pushbase.js';
 import { installHooks, uninstallHooks, retireLegacyCommitMsgHook, ensureResultsIgnored, PRE_PUSH_SCRIPT, PRE_COMMIT_SCRIPT } from '../src/codewatch/hooks.js';
@@ -51,6 +52,7 @@ function git(cwd: string, ...args: string[]): string {
 function makeRepo(): { dir: string; head: string; base: string } {
   const dir = tmp('repo');
   const tpl = tmp('tpl');
+  process.env.PRISM_RESULTS_DIR = join(tmp('results'), 'store');
   git(dir, 'init', '-q', '-b', 'work', `--template=${tpl}`);
   git(dir, 'config', 'user.email', 't@example.com');
   git(dir, 'config', 'user.name', 'tester');
@@ -238,7 +240,7 @@ test('pre-commit allows the commit and records skipped/gitleaks-missing when git
   assert.equal(out.result.reason, REASON_GITLEAKS_MISSING);
   assert.equal(out.result.tree, staged);
   assert.equal(out.result.branch, 'work');
-  const saved = readResults(repo.dir);
+  const saved = readRepoResults(repo.dir);
   assert.equal(saved.length, 1);
   assert.equal(saved[0].reason, 'gitleaks-missing');
   assert.ok(out.resultPath && out.resultPath.includes('-pre-commit-secrets.json'));
@@ -249,7 +251,7 @@ test('pre-push does not re-report a commit already recorded as gitleaks-missing'
   const tree = git(repo.dir, 'rev-parse', `${repo.head}^{tree}`);
   writeResult(repo.dir, makeResult({ kind: 'secrets', hook: 'pre-commit', status: 'skipped', reason: REASON_GITLEAKS_MISSING, tool: 'gitleaks', tree, started_at: new Date().toISOString(), finished_at: '' }));
   inDir(repo.dir, () => runPrePush({ repoRoot: repo.dir, stdin: pushLine(repo), remote: 'origin', pathEnv: tmp('empty'), log: () => {} }));
-  const skipped = readResults(repo.dir).filter((r) => r.status === 'skipped');
+  const skipped = readRepoResults(repo.dir).filter((r) => r.status === 'skipped');
   assert.equal(skipped.length, 1);
   assert.equal(skipped[0].hook, 'pre-commit');
 });
@@ -290,7 +292,7 @@ test('pre-push exits 0 and records an error when no reviewer is installed', () =
   const logs: string[] = [];
   const code = inDir(repo.dir, () => runPrePush({ repoRoot: repo.dir, stdin: pushLine(repo), remote: 'origin', pathEnv: tmp('empty'), log: (l) => logs.push(l) }));
   assert.equal(code, 0);
-  const review = readResults(repo.dir).find((r) => r.kind === 'review');
+  const review = readRepoResults(repo.dir).find((r) => r.kind === 'review');
   assert.ok(review);
   assert.equal(review.status, 'error');
   assert.equal(review.tool, 'none');
@@ -305,7 +307,7 @@ test('pre-push exits 0 when the reviewer crashes or prints garbage', () => {
   writeEvalConfig(repo.dir, { reviewer: 'claude' });
   const code = inDir(repo.dir, () => runPrePush({ repoRoot: repo.dir, stdin: pushLine(repo), remote: 'origin', pathEnv: bin, log: () => {} }));
   assert.equal(code, 0);
-  const review = readResults(repo.dir).find((r) => r.kind === 'review');
+  const review = readRepoResults(repo.dir).find((r) => r.kind === 'review');
   assert.equal(review?.status, 'error');
   assert.equal(review?.tool, 'claude');
   assert.match(review?.reason || '', /exit 3/);
@@ -319,7 +321,7 @@ test('pre-push exits 0 with findings, records commit/branch/upstream, and flags 
   writeEvalConfig(repo.dir, { reviewer: 'kiro' });
   const code = inDir(repo.dir, () => runPrePush({ repoRoot: repo.dir, stdin: pushLine(repo), remote: 'origin', pathEnv: bin, log: () => {} }));
   assert.equal(code, 0);
-  const all = readResults(repo.dir);
+  const all = readRepoResults(repo.dir);
   const review = all.find((r) => r.kind === 'review');
   assert.equal(review?.status, 'findings');
   assert.equal(review?.tool, 'kiro');
@@ -339,7 +341,7 @@ test('pre-push does not flag a commit whose staged tree was scanned at pre-commi
   const tree = git(repo.dir, 'rev-parse', `${repo.head}^{tree}`);
   writeResult(repo.dir, makeResult({ kind: 'secrets', hook: 'pre-commit', status: 'ok', tool: 'gitleaks', tree, started_at: new Date().toISOString(), finished_at: '' }));
   inDir(repo.dir, () => runPrePush({ repoRoot: repo.dir, stdin: pushLine(repo), remote: 'origin', pathEnv: tmp('empty'), log: () => {} }));
-  assert.equal(readResults(repo.dir).filter((r) => r.status === 'skipped').length, 0);
+  assert.equal(readRepoResults(repo.dir).filter((r) => r.status === 'skipped').length, 0);
 });
 
 test('pre-push exits 0 on empty or malformed input and outside a repo', () => {
@@ -649,7 +651,7 @@ test('pre-push passes the resolved model to the reviewer and logs it', () => {
     assert.match(push(), /with kiro-cli, model model-r \(report only/);
     const calls = readFileSync(argsLog, 'utf8').trim().split('\n');
     assert.deepEqual(calls.map((l) => l.split(' ')[4]), ['auto', 'auto', 'model-g', 'model-r']);
-    assert.equal(readResults(repo.dir).filter((r) => r.kind === 'review').map((r) => r.model).includes('model-r'), true);
+    assert.equal(readRepoResults(repo.dir).filter((r) => r.kind === 'review').map((r) => r.model).includes('model-r'), true);
   } finally {
     if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved;
   }
@@ -678,7 +680,7 @@ test('pre-push: a model set for claude is not passed to kiro-cli when the push f
   assert.match(log, /prism: model sonnet was set for claude; using kiro default/);
   assert.match(log, /with kiro-cli, model auto \(report only/);
   assert.equal(readFileSync(argsLog, 'utf8').split(' ')[4], 'auto');
-  assert.equal(readResults(repo.dir).find((r) => r.kind === 'review')?.model, null);
+  assert.equal(readRepoResults(repo.dir).find((r) => r.kind === 'review')?.model, null);
 });
 
 test('pre-push: a model set for kiro is not passed to Claude Code when the push falls back to claude', () => {

@@ -694,7 +694,12 @@ function persist(r: Run, v: HarnessVerdict, d: Diffs, sec: SecretScan, rev: Revi
     },
   });
   const written = safeWrite(repoRoot, result);
-  v.result_path = written ? relative(repoRoot, written) : null;
+  if (written) {
+    const rel = relative(repoRoot, written);
+    v.result_path = rel.startsWith('..') ? written : rel;
+  } else {
+    v.result_path = null;
+  }
 }
 
 /**

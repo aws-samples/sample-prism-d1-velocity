@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { GITLEAKS_BASELINE_PATH, GITLEAKS_CONFIG_PATH } from './config.js';
-import { makeResult, REASON_GITLEAKS_MISSING, writeResult, type Finding, type PrismResult } from './results.js';
+import { makeResult, REASON_GITLEAKS_MISSING, type Finding, type PrismResult } from './results.js';
+import { writeRepoResult } from './result-store.js';
 import { run } from '../utils/exec.js';
 import { toolVersion } from './reviewers/index.js';
 
@@ -156,7 +157,10 @@ export function runPreCommit(repoRoot: string, gitleaksBin = 'gitleaks'): PreCom
 
 /** A result that cannot be written must never change the hook's verdict. */
 export function safeWrite(repoRoot: string, r: PrismResult): string | null {
-  try { return writeResult(repoRoot, r); } catch { return null; }
+  try { return writeRepoResult(repoRoot, r); } catch (e) {
+    process.stderr.write(`prism: could not write the result: ${e instanceof Error ? e.message : String(e)}\n`);
+    return null;
+  }
 }
 
 /** `gitleaks dir` arrived in 8.19; older versions count as missing for the working-tree scan. */

@@ -5,10 +5,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import type { Finding } from '../src/utils/audit.js';
 import { makeResult, writeResult, type AwsCheckInfo } from '../src/codewatch/results.js';
+import { readRepoResultEntries } from '../src/codewatch/result-store.js';
 import { ALL_CHECK_IDS } from '../src/aws/check.js';
 import { ADVICE } from '../src/aws/advice.js';
 import { awsRecommend, buildRecommendations, rank, type Recommendation } from '../src/aws/recommend.js';
@@ -214,8 +215,9 @@ test('recommend: prefers the newest full run over a newer --section run; a secti
   assert.match(out, /This aws check covered only prism-setup \(a --section run\); run prism-cli aws check for every section\./);
   assert.match(out, /Nothing to fix in prism-setup; the other sections were not checked\./);
   assert.doesNotMatch(out, /every check passed/);
-  const md = readdirSync(join(only, '.prism', 'results')).find((n) => n.endsWith('.recommend.md'))!;
-  const mdText = readFileSync(join(only, '.prism', 'results', md), 'utf8');
+  const mdDir = dirname(readRepoResultEntries(only)[0].path!);
+  const md = readdirSync(mdDir).find((n) => n.endsWith('.recommend.md'))!;
+  const mdText = readFileSync(join(mdDir, md), 'utf8');
   assert.match(mdText, /covered only prism-setup/);
   assert.doesNotMatch(mdText, /every check passed/);
 });
@@ -225,7 +227,7 @@ test('recommend --refresh runs aws check first and reads that result', () => {
   const h = checkDeps({ cwd: repo });
   const { value } = captureConsole(() => withFakeAws([...IDENTITY, ...BASELINE_FAIL], () => awsRecommend({ region: REGION, refresh: true }, h.deps)));
   assert.equal(value, 0);
-  assert.ok(readdirSync(join(repo, '.prism', 'results')).some((n) => n.endsWith('-aws-check.json')));
+  assert.ok(readRepoResultEntries(repo).some((e) => e.id.endsWith('-aws-check')));
   assert.match(h.lines.join('\n'), /Turn on S3 Block Public Access for the account/);
   assert.match(h.lines.join('\n'), new RegExp(`--account-id ${ACCOUNT}`), 'placeholders filled from the result');
 });

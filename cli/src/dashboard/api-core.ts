@@ -48,6 +48,7 @@ export interface DashboardApiOptions {
 
 export function buildDashboardApi(o: DashboardApiOptions): DashboardApi {
   const { usageCache, updates } = o;
+  const home = homedir();
   // Pending Security Agent runs: checked read-only while the page asks (GET /api/security-check). Set up below, once repos exist.
   let checks: SecurityAutoCheck | null = null;
   // The page's first paint never waits for codeburn: it shows the cached usage, or "loading" until /api/usage answers.
@@ -65,14 +66,14 @@ export function buildDashboardApi(o: DashboardApiOptions): DashboardApi {
   if (updates.due()) updates.get().then(() => payload.invalidate(), () => {});
   const repos = async () => ((await payload()) as DashboardPayload).repos;
   // Reports are looked up only in the repos the dashboard itself discovered.
-  const getReport = async (id: string) => reportFromRepos((await repos()).map((r) => r.path), id);
+  const getReport = async (id: string) => reportFromRepos((await repos()).map((r) => r.path), id, { home });
   let systemd: boolean | undefined;
   // The Security Agent page: commands run in the picked repo with the account and region prism-cli resolves there.
   const lookups = new LookupCache();
-  const saIdentity = { identity: { env: process.env, home: homedir() } };
+  const saIdentity = { identity: { env: process.env, home } };
   const targetIn = (path: string) => securityTargetIn(saIdentity, path);
   // Settings › AWS and AccountGuard: the connection as Settings shows it (the dashboard repo's file wins over ~/.prism/aws.json).
-  const identity = { env: process.env, home: homedir(), repoRoot: repoRootOf(o.cwd) };
+  const identity = { env: process.env, home, repoRoot: repoRootOf(o.cwd) };
   const runner = new ActionRunner({
     execPath: process.execPath, entry: cliEntry(), cwd: o.cwd, home: homedir(), platform: process.platform,
     repos: async () => (await repos()).map((r) => ({ id: repoId(r.path), name: r.name, path: r.path })),

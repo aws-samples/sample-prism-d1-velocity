@@ -18,8 +18,10 @@
  * Every AWS call goes through deps.aws, so tests run it against a fake.
  */
 import { createHash } from 'node:crypto';
+import type { SpawnSyncOptions, SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import spawn from 'cross-spawn';
 import type { AwsResult } from '../utils/aws.js';
 import type { RunResult } from '../utils/exec.js';
 import { diffTemplates, formatDiff, type CfnTemplate, type TemplateDiff } from './cfn-diff.js';
@@ -40,6 +42,31 @@ export const PARAM_SCAN_BUCKET = `${SSM_PREFIX}/scan-bucket`;
 export const PARAM_SERVICE_ROLE = `${SSM_PREFIX}/service-role-arn`;
 /** Written by the old `securityagent setup`; nothing reads it. Reported, never written. */
 export const LEGACY_PARAM_CODE_REVIEW = `${SSM_PREFIX}/code-review-id`;
+
+/**
+ * `npm install` in a local CDK app. On Windows the launcher is npm.cmd, which
+ * Node's direct execFileSync does not resolve; cross-spawn does.
+ * Throws on a spawn error or non-zero exit, matching execFileSync's contract.
+ */
+export function npmInstall(cwd: string, env: NodeJS.ProcessEnv): void {
+  const r = spawn.sync('npm', ['install', '--no-audit', '--no-fund'], { cwd, env, stdio: 'inherit' });
+  if (r.error) throw r.error;
+  if (r.status !== 0) {
+    const e = new Error(`Command failed: npm install --no-audit --no-fund`) as Error & { status?: number | null };
+    e.status = r.status;
+    throw e;
+  }
+}
+
+/**
+ * CDK's local `.bin/cdk` is an extensionless shim. Raw spawn cannot run it on
+ * Windows; cross-spawn resolves the sibling `.cmd`.
+ */
+export function cdkSpawn(bin: string, args: string[], opts: SpawnSyncOptionsWithStringEncoding): SpawnSyncReturns<string>;
+export function cdkSpawn(bin: string, args: string[], opts: SpawnSyncOptions): SpawnSyncReturns<Buffer>;
+export function cdkSpawn(bin: string, args: string[], opts: SpawnSyncOptions): SpawnSyncReturns<string> | SpawnSyncReturns<Buffer> {
+  return spawn.sync(bin, args, opts) as SpawnSyncReturns<string> | SpawnSyncReturns<Buffer>;
+}
 
 export interface SecurityOptions {
   /** Unset: the standard AWS credential chain, and no --profile is passed anywhere. */

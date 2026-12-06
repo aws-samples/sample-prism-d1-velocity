@@ -23,7 +23,8 @@ import { UsageCache, usageCachePath } from '../dashboard/usage-cache.js';
 import { UpdateCheck, updateCachePath } from '../dashboard/update-check.js';
 import { emptyUsage, localDate, type UsagePanel } from '../dashboard/usage.js';
 import type { MachineDeps } from '../dashboard/setup.js';
-import { readResultEntries, type PrismResult } from '../codewatch/results.js';
+import type { PrismResult } from '../codewatch/results.js';
+import { readRepoResultEntries } from '../codewatch/result-store.js';
 import { findOnPath } from '../utils/tool-check.js';
 import { run } from '../utils/exec.js';
 import { buildSnapshotHtml, canOpen, openBrowser, writeSnapshot } from '../dashboard/snapshot.js';
@@ -235,7 +236,7 @@ async function findings(ctx: ToolContext, a: Args): Promise<Record<string, unkno
   const branch = optString(a, 'branch', 255);
   const limit = optInt(a, 'limit', DEFAULT_FINDINGS, MAX_FINDINGS);
   const repo = resolveRepo(repoArg, discoverRepos({ cwd: ctx.cwd, root: ctx.root, home: ctx.home }), ctx);
-  const entries = readResultEntries(repo.path);
+  const entries = readRepoResultEntries(repo.path, { home: ctx.home });
   if (!entries.length) throw noResults(repo.label);
   const reviews = reviewEntries(entries).filter((e) => !branch || e.result.branch === branch);
   const latest = reviews[0];
@@ -335,7 +336,7 @@ async function report(ctx: ToolContext, a: Args): Promise<Record<string, unknown
   const format = a.format ?? 'md';
   if (format !== 'md' && format !== 'html') throw new ToolError('format must be "md" or "html"');
   const repo = resolveRepo(repoArg, discoverRepos({ cwd: ctx.cwd, root: ctx.root, home: ctx.home }), ctx);
-  const entries = readResultEntries(repo.path);
+  const entries = readRepoResultEntries(repo.path, { home: ctx.home });
   if (!entries.length) throw noResults(repo.label);
   const latest = reviewEntries(entries)[0];
   if (!latest) throw noReview(repo.label);

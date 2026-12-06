@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { run } from '../../utils/exec.js';
-import { readResultEntries } from '../../codewatch/results.js';
+import { readRepoResultEntries } from '../../codewatch/result-store.js';
 import { readLog } from '../../dashboard/commits.js';
 import {
   buildReport, findResultById, renderReportHtml, renderReportJson, renderReportMarkdown, reviewEntries, reviewForCommit,
@@ -28,7 +28,7 @@ export default {
     const top = run('git', ['-C', resolve(opts.repo || '.'), 'rev-parse', '--show-toplevel']);
     if (!top.ok) fail(`not a git repository: ${resolve(opts.repo || '.')}`);
     const repo = top.stdout;
-    const entries = readResultEntries(repo);
+    const entries = readRepoResultEntries(repo);
     const log = readLog(repo);
 
     let entry;

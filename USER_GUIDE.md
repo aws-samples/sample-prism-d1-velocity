@@ -809,8 +809,9 @@ replaces the retired commit-trailer hook.
 | `pre-commit` | gitleaks scan of the staged changes | Yes, on a finding |
 | `pre-push` | AI code review of the pushed changes with kiro-cli or Claude Code | No, report only |
 
-Every run writes a result file to `.prism/results/`, so you can see later what was checked and what
-was bypassed.
+Every run writes a result file to the machine store, `~/.prism/results/repos/<repo-key>/`, so the
+history survives a clone or bot worktree being removed. Existing `.prism/results/` files in a repo
+stay where they are and are still read.
 
 ### Prerequisites
 
@@ -1005,10 +1006,23 @@ one as skipped (a `--no-verify` commit, or a rebase, cherry-pick or merge that r
 
 ### Results
 
-Each run writes one JSON file to `.prism/results/` in the repo: the kind (`secrets` or `review`), the
-hook, a status (`ok`, `findings`, `error`, `skipped`), the tool and model, the commit and branch, and
-the findings. The directory is gitignored (per repo) or excluded locally (with `--global`): results
-are per-developer evidence and are never committed.
+Each run writes one JSON file under `~/.prism/results/repos/<repo-key>/`: the kind (`secrets` or
+`review`), the hook, a status (`ok`, `findings`, `error`, `skipped`), the tool and model, the commit
+and branch, and the findings. `<repo-key>` comes from `PRISM_REPO_ID` when set, otherwise a hash of
+the normalized `origin` remote, otherwise a hash of the Git common directory. Clones of the same
+repo and its linked worktrees share one history. `<repo-key>.meta.json` records the repo name,
+sanitized remote and last-seen paths for the central store.
+
+Existing `.prism/results/` files are never moved or deleted. Readers merge them with the central
+files; when both hold the same result id, the central file wins. Set `PRISM_RESULTS_DIR` to move the
+machine store, or `PRISM_REPO_ID` to give one checkout its own history. `PRISM_REPO_ID` is read by
+every repo in the process, so set it for one command or one checkout's shell, not globally, unless
+you want all repos to share one history. It must be 1-100 letters, digits, `_` or `-`.
+Home-level `aws check` runs outside a repo keep their separate flat files in `~/.prism/results/`.
+
+The old repo-local directory is gitignored (per repo) or excluded locally (with `--global`): legacy
+results are per-developer evidence and are never committed. New central files already live outside
+the repo.
 
 ### CI
 
@@ -1025,7 +1039,7 @@ prism-cli enable codewatch --global --uninstall  # the global hooks
 
 The per-repo uninstall removes the hooks and restores any `<hook>.pre-prism` they replaced. It keeps
 `.prism/review/rules.md`, `.prism/config.json` and `.prism/results/`; delete them by hand if
-unwanted. The global uninstall restores the previous global `core.hooksPath` (or unsets it) and
+unwanted. Central results under `~/.prism/results/repos/` are kept too. The global uninstall restores the previous global `core.hooksPath` (or unsets it) and
 removes the scripts from `~/.prism/hooks`. It never touches repo-local hooks.
 
 `prism-cli bootstrapper install-git-hooks` is a deprecated alias for `enable codewatch` (its old
@@ -1037,7 +1051,8 @@ codewatch over the retired `prepare-commit-msg` trailer hook removes it.
 
 `prism-cli codewatch report` writes a report for one pre-push review: the pushed range, the
 reviewer, the findings grouped by file and attributed to commits, the secret scan of each commit in
-the range, and any gitleaks blocks during the push. It reads `.prism/results/` and needs no server.
+the range, and any gitleaks blocks during the push. It reads both the central store and the legacy
+repo-local `.prism/results/`, and needs no server.
 
 ```bash
 prism-cli codewatch report                               # newest review in this repo, Markdown
@@ -1045,7 +1060,7 @@ prism-cli codewatch report --commit 1a2b3c4d             # newest review whose p
 prism-cli codewatch report --format html --output scan.html
 ```
 
-`--id <result-id>` picks a review by its file name in `.prism/results/` without `.json`; `--commit`
+`--id <result-id>` picks a review by its file name in either result store without `.json`; `--commit`
 is not allowed with `--id`. Every flag:
 [`prism-cli codewatch report`](docs/CLI-REFERENCE.md#prism-cli-codewatch-report).
 

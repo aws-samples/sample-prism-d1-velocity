@@ -14,13 +14,14 @@
  * workspace.current_dir (found by walking up for .git, no git subprocess).
  * It never runs codeburn, git or anything else, and makes no network call.
  *
- * Imports are node built-ins only: every module loaded here is paid on each
- * status line update.
+ * Imports are node built-ins plus the small pure result-paths helper: every
+ * module loaded here is paid on each status line update.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { repoResultDir } from '../codewatch/result-paths.js';
 
 /** Same values as usage-cache.ts (USAGE_CACHE_SCHEMA, USAGE_TTL_MS); a test keeps them in step. */
 export const USAGE_SCHEMA = 'prism.usage-cache.v1';
@@ -213,14 +214,18 @@ function parseReview(file: string): any | null {
  * shortcut: a branch whose last review is older than the newest 20 shows the
  * newest review of another branch; keep a per-branch index if that matters.
  */
-export function readReview(top: string, branch: string | null): ReviewInfo | null {
-  const dir = join(top, RESULTS_SUBDIR);
-  let names: string[];
-  try { names = readdirSync(dir).filter((n) => n.endsWith(REVIEW_SUFFIX)); } catch { return null; }
-  names.sort((a, b) => (stampOf(b) < stampOf(a) ? -1 : stampOf(b) > stampOf(a) ? 1 : 0));
+export function readReview(top: string, branch: string | null, home: string = homedir()): ReviewInfo | null {
+  const dirs = [join(top, RESULTS_SUBDIR), repoResultDir(top, { home })];
+  const files = new Map<string, string>();
+  for (const dir of dirs) {
+    let names: string[];
+    try { names = readdirSync(dir).filter((n) => n.endsWith(REVIEW_SUFFIX)); } catch { continue; }
+    for (const n of names) files.set(n, join(dir, n));
+  }
+  const names = [...files.keys()].sort((a, b) => (stampOf(b) < stampOf(a) ? -1 : stampOf(b) > stampOf(a) ? 1 : 0));
   let fallback: { file: string; r: any } | null = null;
   for (const n of names.slice(0, MAX_REVIEWS_PARSED)) {
-    const file = join(dir, n);
+    const file = files.get(n)!;
     const r = parseReview(file);
     if (!r) continue;
     if (!fallback) fallback = { file, r };
@@ -317,7 +322,7 @@ export function buildModel(input: StatusInput | null, deps: { home: string; now:
   const usage = readUsage(deps.home, deps.now);
   const repoRef = input?.cwd ? findRepo(input.cwd) : null;
   const branch = repoRef ? readBranch(repoRef.gitPath) : null;
-  const review = repoRef ? readReview(repoRef.top, branch) : null;
+  const review = repoRef ? readReview(repoRef.top, branch, deps.home) : null;
   const repo = repoRef ? clip(stripControl(basename(repoRef.top)), MAX_NAME_CHARS) : null;
   const on = o.color;
 

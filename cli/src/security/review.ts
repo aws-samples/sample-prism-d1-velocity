@@ -12,13 +12,14 @@
  * Account, region, credentials, the identity block and error messages are the
  * ones `enable security` uses. The only AWS writes are the S3 snapshot upload
  * (skipped when identical) and starting the job; `security findings` makes
- * none. Results go to .prism/results/ with kind security-review, so the
- * dashboard can show them without credentials.
+ * none. Results go to the central result store with kind security-review, so
+ * the dashboard can show them without credentials.
  */
 import { realpathSync, statSync } from 'node:fs';
 import type { RunResult } from '../utils/exec.js';
 import { basename, join, resolve } from 'node:path';
-import { makeResult, readResultEntries, writeResult, type Finding, type PrismResult, type ResultEntry, type Severity } from '../codewatch/results.js';
+import { makeResult, type Finding, type PrismResult, type ResultEntry, type Severity } from '../codewatch/results.js';
+import { readRepoResultEntries, writeRepoResult } from '../codewatch/result-store.js';
 import { explainAwsError, EXIT_PENDING, redact } from './errors.js';
 import { homeOf, loadSetup, overrideTracked, setupLabel, SETUP_HINT } from './config.js';
 import { MARKER_PATH, readLocalMarker } from './marker.js';
@@ -423,7 +424,7 @@ function fromPending(p: PrismResult): Omit<ResultBase, 'setup' | 'region' | 'acc
  * review are never completed with this one's findings.
  */
 export function reviewRecords(root: string, account: string, region: string, codeReviewId: string): ResultEntry[] {
-  return readResultEntries(root)
+  return readRepoResultEntries(root)
     .filter(({ result: r }) => r.kind === 'security-review' && r.security?.job_id
       && r.security.account === account && r.security.region === region && r.security.code_review_id === codeReviewId)
     .sort((a, b) => b.result.started_at.localeCompare(a.result.started_at));
@@ -705,7 +706,7 @@ export const CODE_REVIEW_NOTICE = 'prism-cli security code-review uploads the re
 /** A FAILED / STOPPED job: saves the error result (in place over `id` when given) and prints why. Exit 1. */
 function saveFailed(ctx: Ctx, json: boolean, result: PrismResult, job: JobInfo, repo: RepoCtx, id?: string): number {
   const deps = ctx.deps as ReviewDeps;
-  const path = writeResult(repo.root, result, id);
+  const path = writeRepoResult(repo.root, result, id);
   if (json) deps.out(JSON.stringify(result, null, 2) + '\n');
   ctx.deps.log(`Error: job ${job.codeReviewJobId} ended ${job.status}${job.reason ? `: ${redact(job.reason)}` : ''}`);
   ctx.deps.log(`Saved ${path}`);
@@ -715,7 +716,7 @@ function saveFailed(ctx: Ctx, json: boolean, result: PrismResult, job: JobInfo, 
 function finishFindings(ctx: Ctx, json: boolean, result: PrismResult, findings: ReviewFinding[], repo: RepoCtx, minLevel?: string, id?: string): void {
   const deps = ctx.deps as ReviewDeps;
   const shown = minLevel ? findings.filter((f) => riskRank(f.riskLevel) >= riskRank(minLevel.toUpperCase()) && riskRank(f.riskLevel) > 0) : findings;
-  const path = writeResult(repo.root, result, id);
+  const path = writeRepoResult(repo.root, result, id);
   if (json) { deps.out(JSON.stringify(result, null, 2) + '\n'); deps.err(`Saved ${path}`); return; }
   ctx.deps.log('');
   if (shown.length) printFindings(ctx.deps.log, shown); else ctx.deps.log(minLevel ? `No findings at ${minLevel} or above.` : 'No findings.');
@@ -781,7 +782,7 @@ export async function securityCodeReview(input: CodeReviewOptions, deps: ReviewD
     // Written before any wait, and completed in place below, so a lost wait (timeout, Ctrl-C, a poll error, a closed terminal) loses nothing.
     let pendingId: string | undefined;
     try {
-      const p = writeResult(repo.root, pendingResult({ ...kept, job }));
+      const p = writeRepoResult(repo.root, pendingResult({ ...kept, job }));
       pendingId = basename(p, '.json');
       say(`Saved ${p} (pending)`);
     } catch (e) {
@@ -817,7 +818,7 @@ export async function securityFindings(input: FindingsOptions, deps: ReviewDeps)
   const say = input.json ? deps.err : deps.log;
   const root = checkedRoot(deps, input.path, say);
   if (!root) return 1;
-  say('Read-only (security findings): nothing in AWS will be changed; results are cached to .prism/results/.');
+  say('Read-only (security findings): nothing in AWS will be changed; results are cached in the central result store.');
   say('');
   const ctx = begin(input, deps, true, say, root);
   if (!ctx) return 1;

@@ -1,7 +1,8 @@
 /**
  * Codewatch panel data, from `.prism/results/` (see codewatch/results.ts).
  */
-import { readResultEntries, REASON_GITLEAKS_MISSING, type Finding, type PrismResult, type ResultStatus, countBySeverity } from '../codewatch/results.js';
+import { readRepoResultEntries, type ResultStoreOptions } from '../codewatch/result-store.js';
+import { REASON_GITLEAKS_MISSING, type Finding, type PrismResult, type ResultStatus, countBySeverity } from '../codewatch/results.js';
 import { gitleaksInstallHint } from './setup.js';
 import { localDate } from './usage.js';
 import { collectCommits, type CommitsPanel } from './commits.js';
@@ -167,9 +168,9 @@ function isBlock(r: PrismResult): boolean {
 
 const byTime = (a: PrismResult, b: PrismResult) => String(a.started_at).localeCompare(String(b.started_at));
 
-export function collectCodewatch(repoRoot: string, trendRuns = DEFAULT_TREND_RUNS, gitleaksAvailable = true, now = Date.now()): CodewatchPanel {
+export function collectCodewatch(repoRoot: string, trendRuns = DEFAULT_TREND_RUNS, gitleaksAvailable = true, now = Date.now(), store: ResultStoreOptions = {}): CodewatchPanel {
   // Security Agent reviews have their own panel; the codewatch panel is the git-hook gate only.
-  const entries = readResultEntries(repoRoot).filter((e) => e.result && typeof e.result.started_at === 'string' && e.result.kind !== 'security-review' && e.result.kind !== 'security-threat-model' && e.result.kind !== 'aws-check');
+  const entries = readRepoResultEntries(repoRoot, store).filter((e) => e.result && typeof e.result.started_at === 'string' && e.result.kind !== 'security-review' && e.result.kind !== 'security-threat-model' && e.result.kind !== 'aws-check');
   const idOf = new Map(entries.map((e) => [e.result, e.id]));
   const all = entries.map((e) => e.result).sort(byTime);
   const latest = new Map<string, BranchLatest>();
