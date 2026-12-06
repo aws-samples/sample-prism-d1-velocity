@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { getAssetPath } from '../../utils/root.js';
 import { run } from '../../utils/exec.js';
@@ -13,6 +12,7 @@ import { ensureRulesFile } from '../../codewatch/rules.js';
 import { existsSync } from 'node:fs';
 import { globalHooksDir, installGlobal, isOurHooksPath, OPT_OUT_KEY, readGlobalHooksPath, uninstallGlobal } from '../../codewatch/globalHooks.js';
 import { resolve } from 'node:path';
+import { listKiroModels } from '../../codewatch/reviewer-settings.js';
 
 function ask(question: string): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -54,18 +54,8 @@ export function modelFlagError(m: string): string | null {
   return MODEL_ID_RE.test(m.trim()) ? null : `--model must match ${MODEL_ID_RE.source} (the rule the CI eval gate uses)`;
 }
 
-/** kiro-cli's own model ids (`kiro-cli chat --list-models --format json`), without auto; null when it cannot say. */
-export function listKiroModels(bin = 'kiro-cli'): string[] | null {
-  const r = spawnSync(bin, ['chat', '--list-models', '--format', 'json'], { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'ignore'] });
-  if (r.status !== 0 || !r.stdout) return null;
-  try {
-    const models = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))).models;
-    if (!Array.isArray(models)) return null;
-    return models.map((m: any) => m?.model_id).filter((id: unknown): id is string => typeof id === 'string' && MODEL_ID_RE.test(id) && !isDefaultModel(id));
-  } catch {
-    return null;
-  }
-}
+/** Re-exported for the enable command and its tests. */
+export { listKiroModels };
 
 export interface ModelPromptDeps {
   tty: boolean;
