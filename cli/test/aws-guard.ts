@@ -6,11 +6,16 @@
  * really is the blocking stub.
  */
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const BLOCK_DIR = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'no-real-aws');
+
+// Repo-scoped results now live in a central store. Keep every test run in its
+// own temp store so tests never read or write the developer's real history.
+if (!process.env.PRISM_RESULTS_DIR) process.env.PRISM_RESULTS_DIR = join(mkdtempSync(join(tmpdir(), 'prism-test-results-')), 'results');
 
 /** Set to '' (not removed), so a child process cannot pick one up from anywhere else either. */
 export const EMPTIED_AWS_VARS = [

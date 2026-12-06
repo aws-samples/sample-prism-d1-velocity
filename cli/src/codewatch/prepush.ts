@@ -15,7 +15,8 @@ import { fallbackPushBase, NO_REMOTE_LABEL } from './pushbase.js';
 import { DEFAULT_REVIEW_TIMEOUT_SECONDS, modelLabel, readEvalConfig, resolveReviewModel, reviewModelGitKey, REVIEWER_GIT_CONFIG_KEY } from './config.js';
 import { loadReviewRules } from './rules.js';
 import { safeWrite } from './gitleaks.js';
-import { countBySeverity, makeResult, readResults, type PrismResult } from './results.js';
+import { countBySeverity, makeResult, type PrismResult } from './results.js';
+import { readRepoResults } from './result-store.js';
 import { ADAPTERS, detectReviewers, findOnPath, resolveReviewer, runReview, toolVersion, type ReviewerAdapter } from './reviewers/index.js';
 
 const ZERO_SHA = /^0+$/;
@@ -100,20 +101,21 @@ export function recordUnscannedCommits(repoRoot: string, base: string | null, sh
   const range = base ? `${base}..${sha}` : sha;
   const list = git(['rev-list', `--max-count=${MAX_SKIP_CHECK_COMMITS}`, range]);
   if (!list) return 0;
+  const previous = readRepoResults(repoRoot);
   const scanned = new Set(
-    readResults(repoRoot)
+    previous
       .filter((r) => r.kind === 'secrets' && r.hook === 'pre-commit' && r.status !== 'skipped' && r.tree)
       .map((r) => r.tree as string),
   );
   // Trees committed while gitleaks was missing already have their own skipped
   // record (reason gitleaks-missing); do not report them a second time as --no-verify.
   const knownSkips = new Set(
-    readResults(repoRoot)
+    previous
       .filter((r) => r.kind === 'secrets' && r.hook === 'pre-commit' && r.status === 'skipped' && r.tree)
       .map((r) => r.tree as string),
   );
   const already = new Set(
-    readResults(repoRoot).filter((r) => r.kind === 'secrets' && r.status === 'skipped' && r.commit).map((r) => r.commit as string),
+    previous.filter((r) => r.kind === 'secrets' && r.status === 'skipped' && r.commit).map((r) => r.commit as string),
   );
   let n = 0;
   for (const c of list.split('\n').filter(Boolean)) {

@@ -7,13 +7,15 @@
 import { aws, clause, type AwsTarget } from '../utils/aws.js';
 import { parseFailOn, renderReport, type Finding } from '../utils/audit.js';
 import type { RunResult } from '../utils/exec.js';
+import { join } from 'node:path';
 import { makeResult, newRunId, writeResult, type AwsCheckInfo, type PrismResult } from '../codewatch/results.js';
+import { writeResultForRoot } from '../codewatch/result-store.js';
 import { NO_REGION_MESSAGE, printIdentity, resolveRegion, type Resolved, type SecurityOptions } from '../security/setup.js';
 import { repoRootOf } from './connection.js';
 import { breaching, countFindings, failBySeverity, securityContext, selectSections, type CheckContext } from './check.js';
 import { explainIndeterminate } from './reason.js';
 
-export const CHECK_NOTICE = 'Read-only (aws check): every AWS call is a describe, get or list; nothing in AWS is changed. The result is saved to .prism/results/.';
+export const CHECK_NOTICE = 'Read-only (aws check): every AWS call is a describe, get or list; nothing in AWS is changed. The result is saved to the PRISM result store.';
 
 export interface CheckOptions extends Pick<SecurityOptions, 'profile' | 'region' | 'profileSource' | 'connection'> {
   section?: string[];
@@ -89,7 +91,16 @@ export function awsCheck(input: CheckOptions, d: CheckRunDeps): CheckOutcome {
     summary: `${info.counts.pass} pass, ${info.counts.fail} fail, ${info.counts.indeterminate} indeterminate`,
     aws_check: info,
   });
-  const path = writeResult(resultsRoot(d), result);
+  let path: string;
+  try {
+    path = writeResultForRoot(resultsRoot(d), result, undefined, { home: d.home });
+  } catch (e) {
+    // Keep the account check even when the central store cannot be written.
+    // Name the actual failure; a bad PRISM_REPO_ID is only one possible cause.
+    const why = e instanceof Error ? e.message : String(e);
+    say(`Warning: could not save to the central result store (${why}); saving to ${join(d.home, '.prism', 'results')} instead.`);
+    path = writeResult(d.home, result);
+  }
 
   if (input.report !== false) renderReport(findings, {
     title: '☁️  AWS account check',

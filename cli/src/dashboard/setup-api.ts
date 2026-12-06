@@ -32,6 +32,7 @@ import { commandLine, securityAgentGate, securityAgentLookup, securityAgentRemem
 import { securityAgentPentest, securityAgentPentestCheck } from './security-pentest.js';
 import { securityRunDetail, securityRunLog, type CheckLookup } from './security-runs.js';
 import { ApiAnswer } from './server.js';
+import { readResultsForRoot } from '../codewatch/result-store.js';
 import { codewatchDefaults, codewatchReviewer } from './codewatch-reviewer.js';
 
 /** Commands the page shows as Copy only: each writes to AWS, needs a terminal, or both. */
@@ -126,15 +127,17 @@ export function setupApi(d: SetupApiDeps) {
       // No such run answers 404 (the page shows Run not found and stops asking); any other failure is retried.
       '/api/security-run': async (url: URL) => {
         const sa = d.securityAgent;
+        const read = (path: string) => readResultsForRoot(path, { home: d.identity.home });
         // Clean up's exact line: the action's args, the run's --job, and the profile and region the commands use in that repo.
         const line = sa ? (path: string, args: string[]) => commandLine([...ACTIONS['security-pentest-cleanup'].args, ...args], path, sa.identity.home, securityTargetIn(sa, path)) : undefined;
-        const run = securityRunDetail(sa ? await sa.repos() : [], url.searchParams.get('repo'), url.searchParams.get('run'), d.identity.home, new Date(), undefined, d.securityCheck, line);
+        const run = securityRunDetail(sa ? await sa.repos() : [], url.searchParams.get('repo'), url.searchParams.get('run'), d.identity.home, new Date(), read, d.securityCheck, line);
         return run.found ? run : new ApiAnswer(404, run);
       },
       // A pentest deploy's log (1.21.7): the end of the run's own .log, redacted, home as ~. Ids only, as above.
       '/api/security-run/log': async (url: URL) => {
         const sa = d.securityAgent;
-        const log = securityRunLog(sa ? await sa.repos() : [], url.searchParams.get('repo'), url.searchParams.get('run'), d.identity.home);
+        const read = (path: string) => readResultsForRoot(path, { home: d.identity.home });
+        const log = securityRunLog(sa ? await sa.repos() : [], url.searchParams.get('repo'), url.searchParams.get('run'), d.identity.home, read);
         return log.found ? log : new ApiAnswer(404, log);
       },
     },

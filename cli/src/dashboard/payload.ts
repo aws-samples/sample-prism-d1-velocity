@@ -9,7 +9,7 @@ import { codewatchSetup, GLOBAL_FORCE_CMD, type GitRunner, GLOBAL_INSTALL_CMD, m
 import { buildSummary, type DashboardSummary } from './summary.js';
 import { needsYou, type NeedsItem } from './needs-you.js';
 import { effectiveMode, type CheckHelp, type SyncMode, type SyncModeSource } from '../utils/sync-mode.js';
-import { readResultEntries } from '../codewatch/results.js';
+import { readRepoResultEntries, readResultsForRoot } from '../codewatch/result-store.js';
 import { globalStatus, type GlobalStatus } from '../codewatch/globalHooks.js';
 import { findOnPath } from '../utils/tool-check.js';
 import { homedir } from 'node:os';
@@ -256,6 +256,8 @@ export async function buildPayload(opts: PayloadOptions): Promise<DashboardPaylo
   // Read before the result files: a check that lands during the build leaves an older value, so the page asks again.
   const checkGen = opts.securityCheck?.generation() ?? 0;
   const d = discoverRepos(opts);
+  const home = opts.home || homedir();
+  const store = { home, env: opts.machineDeps?.env || process.env };
   const tScan = Date.now();
   // Usage (codeburn) and the git checks are child processes: start both, then do the in-process work while they run.
   let usageMs = 0;
@@ -271,9 +273,9 @@ export async function buildPayload(opts: PayloadOptions): Promise<DashboardPaylo
   const labels = repoLabels(d.repos.map((r) => r.path));
   // Read each repo's results once; the Security panel below reuses them.
   // One read per repo: the entries keep their ids, which the security runs use as run ids.
-  const entries = new Map(d.repos.map((r) => [r.path, readResultEntries(r.path)]));
+  const entries = new Map(d.repos.map((r) => [r.path, readRepoResultEntries(r.path, store)]));
   const results = new Map([...entries].map(([p, es]) => [p, es.map((e) => e.result)]));
-  const codewatchByRepo = new Map(d.repos.map((r) => [r.path, collectCodewatch(r.path, opts.trendRuns, gitleaksAvailable)]));
+  const codewatchByRepo = new Map(d.repos.map((r) => [r.path, collectCodewatch(r.path, opts.trendRuns, gitleaksAvailable, Date.now(), store)]));
   const setups = await setupsP;
   const setupMs = Date.now() - tScan;
   const { usage, cacheHit } = await usageP;
@@ -294,7 +296,7 @@ export async function buildPayload(opts: PayloadOptions): Promise<DashboardPaylo
       hasPrism: r.hasPrism,
       codewatch,
       setup: setups[i],
-      security: securitySetup(r.path, repoResults, opts.home || homedir()),
+      security: securitySetup(r.path, repoResults, home),
     };
   });
   const setupRows = sortSetupRows(repos.map((r) => ({
@@ -323,7 +325,7 @@ export async function buildPayload(opts: PayloadOptions): Promise<DashboardPaylo
   const agentHooks = (opts.agentHooks || ((repoRoot) => agentHookStatus({
     home: opts.machineDeps?.home || opts.home || homedir(), env: opts.machineDeps?.env || process.env, repoRoot, cli: prismCliCommand(ownCliLocation()),
   })))(d.currentRepo);
-  const securityRuns = collectSecurityRuns(repos.map((r) => ({ id: r.id, name: r.label, path: r.path })), (p) => entries.get(p) ?? readResultEntries(p), new Date(), opts.securityCheck?.lookup);
+  const securityRuns = collectSecurityRuns(repos.map((r) => ({ id: r.id, name: r.label, path: r.path })), (p) => entries.get(p) ?? readRepoResultEntries(p, store), new Date(), opts.securityCheck?.lookup);
   const needs = needsYou({ machine: machineSetup, setup: setupRows, suggestions, agentHooks, version, runs: securityRuns });
   return {
     schema: PAYLOAD_SCHEMA,
@@ -339,10 +341,10 @@ export async function buildPayload(opts: PayloadOptions): Promise<DashboardPaylo
     },
     suggestions,
     usage,
-    security: collectSecurity(repos, (p) => results.get(p) ?? readResultEntries(p).map((e) => e.result), new Date(), opts.securityCheck?.lookup),
+    security: collectSecurity(repos, (p) => results.get(p) ?? readRepoResultEntries(p, store).map((e) => e.result), new Date(), opts.securityCheck?.lookup),
     security_runs: securityRuns,
     security_check_gen: checkGen,
-    aws: collectAws([...repos.map((r) => r.path), opts.home || homedir()]),
+    aws: collectAws([...repos.map((r) => r.path), home], undefined, home),
     summary: buildSummary(repos, usage, needs),
     needsYou: needs,
     version,

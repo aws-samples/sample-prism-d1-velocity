@@ -11,8 +11,9 @@
  * places it with textContent.
  */
 import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { RESULTS_DIR, readResultEntries, type Finding, type PrismResult, type ResultEntry } from '../codewatch/results.js';
+import { dirname, join, resolve } from 'node:path';
+import { readResultsForRoot, resultEntryPath } from '../codewatch/result-store.js';
+import type { Finding, PrismResult, ResultEntry } from '../codewatch/results.js';
 import { last4 } from '../aws/connection.js';
 import type { CheckState } from './security-autocheck.js';
 import { cleanupArgsFor, pentestCleanupOf, shownReason } from './security-pentest.js';
@@ -180,7 +181,7 @@ export function runRow(repo: RunRepo, e: ResultEntry, now: Date, lookup?: CheckL
 }
 
 /** Every run in every repo, newest first, at most MAX_RUNS. */
-export function collectSecurityRuns(repos: RunRepo[], read: (root: string) => ResultEntry[] = readResultEntries, now: Date = new Date(), check?: CheckLookup): SecurityRunRow[] {
+export function collectSecurityRuns(repos: RunRepo[], read: (root: string) => ResultEntry[] = (root) => readResultsForRoot(root), now: Date = new Date(), check?: CheckLookup): SecurityRunRow[] {
   const rows: SecurityRunRow[] = [];
   for (const repo of repos) for (const e of runEntries(read(repo.path))) rows.push(runRow(repo, e, now, check));
   return rows.sort((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, MAX_RUNS);
@@ -273,7 +274,7 @@ const shellWord = (p: string) => (/^[~A-Za-z0-9_./@%+,:=-]+$/.test(p) ? p : `'${
 
 /** GET /api/security-run?repo=<id>&run=<id>: one run's header and every finding. Local files only. */
 export function securityRunDetail(repos: RunRepo[], repoArg: string | null, runArg: string | null, home: string, now: Date = new Date(),
-  read: (root: string) => ResultEntry[] = readResultEntries, check?: CheckLookup, cleanupLine?: (repoPath: string, args: string[]) => string): RunDetail {
+  read: (root: string) => ResultEntry[] = (root) => readResultsForRoot(root), check?: CheckLookup, cleanupLine?: (repoPath: string, args: string[]) => string): RunDetail {
   if (!repoArg || !REPO_ID.test(repoArg) || !runArg || !RUN_ID.test(runArg)) return { found: false, error: 'not a run id' };
   const repo = repos.find((r) => r.id === repoArg);
   if (!repo) return { found: false, error: 'that repo is not in the scan list' };
@@ -307,7 +308,7 @@ export function securityRunDetail(repos: RunRepo[], repoArg: string | null, runA
     scope: r.security ? SCOPE[r.security.scope] ?? null : null,
     target_host: r.pentest?.target_host ?? null,
     overview: r.threat_model?.system_overview ?? r.pentest?.overview ?? null,
-    result_file: tilde(join(resolve(repo.path, RESULTS_DIR), `${e.id}.json`), home),
+    result_file: tilde(resultEntryPath(e, repo.path), home),
     cli, no_remediation: type === 'threat-model' ? null : NO_REMEDIATION,
     cleanup,
   };
@@ -318,13 +319,12 @@ export function securityRunDetail(repos: RunRepo[], repoArg: string | null, runA
  * `repoPath` whose file changed at or after `sinceMs` (a pending record is
  * completed in place, so its mtime moves). null when the command wrote none.
  */
-export function runWrittenSince(repoPath: string, sinceMs: number, now: Date = new Date()): { run: string; status: RunStatus } | null {
-  const dir = resolve(repoPath, RESULTS_DIR);
+export function runWrittenSince(repoPath: string, sinceMs: number, now: Date = new Date(), home?: string): { run: string; status: RunStatus } | null {
   let best: { e: ResultEntry; m: number } | null = null;
-  for (const e of readResultEntries(repoPath)) {
+  for (const e of readResultsForRoot(repoPath, { home })) {
     if (!runTypeOf(e.result)) continue;
     let m: number;
-    try { m = statSync(join(dir, `${e.id}.json`)).mtimeMs; } catch { continue; }
+    try { m = statSync(resultEntryPath(e, repoPath)).mtimeMs; } catch { continue; }
     // A second of slack: some filesystems store mtimes at whole seconds.
     if (m + 1000 < sinceMs) continue;
     if (!best || m > best.m) best = { e, m };
@@ -345,13 +345,13 @@ export type RunLog = { found: false; error: string } | { found: true; text: stri
  * keys) and with home as ~. Only the run's own log file (<run id>.log in .prism/results/, named by its record);
  * ids only, never a path from the request. Local files only.
  */
-export function securityRunLog(repos: RunRepo[], repoArg: string | null, runArg: string | null, home: string, read: (root: string) => ResultEntry[] = readResultEntries): RunLog {
+export function securityRunLog(repos: RunRepo[], repoArg: string | null, runArg: string | null, home: string, read: (root: string) => ResultEntry[] = (root) => readResultsForRoot(root, { home })): RunLog {
   if (!repoArg || !REPO_ID.test(repoArg) || !runArg || !RUN_ID.test(runArg)) return { found: false, error: 'not a run id' };
   const repo = repos.find((r) => r.id === repoArg);
   if (!repo) return { found: false, error: 'that repo is not in the scan list' };
   const e = read(repo.path).find((x) => x.id === runArg);
   if (!e || !runDeploy(e)?.log) return { found: false, error: 'this run has no deploy log (it was started from a terminal, or before 1.21.7)' };
-  const file = join(resolve(repo.path, RESULTS_DIR), deployLogName(e.id));
+  const file = join(dirname(resultEntryPath(e, repo.path)), deployLogName(e.id));
   let size: number, mtime: string, n: number, buf: Buffer;
   // A log not written yet, or removed or unreadable meanwhile: shown as empty, never a failed route.
   try {

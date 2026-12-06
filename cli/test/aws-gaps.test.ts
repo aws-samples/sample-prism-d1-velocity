@@ -158,7 +158,7 @@ test('file names: new runs are named by run id with no account id; old account-n
   const { value } = captureConsole(() => withFakeAws([...IDENTITY], () => awsCheck({ region: REGION, section: ['startup-advisor'] }, h.deps)));
   const id = value.result!.aws_check!.run_id!;
   assert.match(id, /^\d{8}T\d{9}Z-[0-9a-f]{6}$/);
-  assert.match(value.path!, new RegExp(`/\\.prism/results/aws-${id}-aws-check\\.json$`));
+  assert.match(value.path!, /repos[\\/][pr]-[a-f0-9]{24}[\\/]aws-\d{8}T\d+Z-[0-9a-f]{6}-aws-check\.json$/);
   assert.ok(!value.path!.includes(value.result!.aws_check!.account), 'no account id in the file name');
   // No run id (a result built by hand): still no account id in the name.
   assert.equal(resultFileName(result('2026-11-01T10:00:00.000Z')), 'aws-20261101T100000000Z-aws-check.json');

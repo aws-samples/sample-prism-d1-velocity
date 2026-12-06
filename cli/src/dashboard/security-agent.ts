@@ -38,7 +38,7 @@ import { execFile } from 'node:child_process';
 import { basename } from 'node:path';
 import type { AwsResult } from '../utils/aws.js';
 import { last4, loadConnection, PROFILE_RE, REGION_RE } from '../aws/connection.js';
-import { readResultEntries } from '../codewatch/results.js';
+import { readResultsForRoot } from '../codewatch/result-store.js';
 import { loadSetup, type ResolvedSetup } from '../security/config.js';
 import { run } from '../utils/exec.js';
 import { listsBucket, PARAM_AGENT_SPACE, PARAM_SCAN_BUCKET } from '../security/setup.js';
@@ -392,9 +392,9 @@ export function gateIn(d: Pick<SecurityAgentDeps, 'identity' | 'cache'>, repoPat
 }
 
 /** The code review start guards in `repoPath`: its result files and `git rev-parse HEAD`, local only. */
-export function guardIn(repoPath: string, now: Date = new Date()): StartGuard {
+export function guardIn(repoPath: string, now: Date = new Date(), home?: string): StartGuard {
   const head = run('git', ['-C', repoPath, 'rev-parse', 'HEAD']);
-  return startGuard(readResultEntries(repoPath), head.ok ? head.stdout.trim() : null, now);
+  return startGuard(readResultsForRoot(repoPath, { home }), head.ok ? head.stdout.trim() : null, now);
 }
 
 /**
@@ -412,9 +412,9 @@ export async function writeGateIn(d: Pick<SecurityAgentDeps, 'identity' | 'cache
 }
 
 /** The pending pentest in `repoPath` for the account the kept lookup found there (local files only); null without a lookup. */
-function runningPentestIn(d: Pick<SecurityAgentDeps, 'cache'>, repoPath: string, t: AwsTargetArgs) {
+function runningPentestIn(d: Pick<SecurityAgentDeps, 'cache' | 'identity'>, repoPath: string, t: AwsTargetArgs) {
   const account = d.cache.account(t);
-  return account && t.region ? pendingPentestIn(readResultEntries(repoPath), account, t.region) : null;
+  return account && t.region ? pendingPentestIn(readResultsForRoot(repoPath, { home: d.identity.home }), account, t.region) : null;
 }
 
 /** The repos the last full answer listed, per deps: the only ids the light gate re-check accepts. */
@@ -461,7 +461,7 @@ export async function securityAgentView(d: SecurityAgentDeps) {
         target: { profile: t.profile, region: t.region, source: idn.source, credentialLabel: idn.credentialLabel, regionFrom: setup ? setup.source : null },
         setup: setupView(setup),
         gate: gateIn(d, r.path, r.name),
-        guard: guardIn(r.path),
+        guard: guardIn(r.path, new Date(), d.identity.home),
         // The Start pentest dialog's warning: a pentest of this repo still pending in the account and region the lookup found.
         pentestRunning: runningPentestIn(d, r.path, t),
         commands: Object.fromEntries(SECURITY_ACTIONS.map((id) => [id, commandLine(ACTIONS[id].args, r.path, d.identity.home, t)])),

@@ -2,12 +2,14 @@
  * Codewatch result schema and writer (local git-hook gate runs).
  *
  * Every local gate run (the pre-commit secret scan, the pre-push review, and a
- * detected skip of either) is written as one JSON file under `.prism/results/`.
- * The schema lives here, not in the hook code, so `prism-cli dashboard` and CI
- * can read the same files without re-deriving the shape.
+ * detected skip of either) is written as one JSON file. Repo-scoped runs go to
+ * the machine store under `~/.prism/results/repos/<key>/`; the schema lives
+ * here, not in the hook code, so `prism-cli dashboard` and CI can read the
+ * same files without re-deriving the shape.
  *
- * Results are local developer evidence, never committed: the installer adds
- * `.prism/results/` to .gitignore.
+ * Legacy results under a repo's `.prism/results/` remain readable: the central
+ * store is additive. The installer still adds the legacy directory to
+ * .gitignore so old files are not committed.
  */
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -15,6 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 import { appendFileSync, existsSync as fileExists } from 'node:fs';
 import { run } from '../utils/exec.js';
 import type { Finding as AuditFinding, Severity as AuditSeverity } from '../utils/audit.js';
+import { RESULT_ID_RE } from './result-paths.js';
 
 export const RESULT_SCHEMA_VERSION = 1;
 export const RESULTS_DIR = '.prism/results';
@@ -393,16 +396,12 @@ export function ensureDirExcluded(repoRoot: string, dir: string, comment: string
 }
 
 /**
- * `id` (a ResultEntry id) rewrites that existing file in place instead of
- * naming a new one: how a pending security-review record is completed.
+ * Writes a result atomically (temp file + rename), so a dashboard reading the
+ * directory never sees a half-written file. Returns the absolute path.
  */
-export function writeResult(repoRoot: string, r: PrismResult, id?: string): string {
-  if (id !== undefined && !/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new Error(`invalid result id: ${id}`);
-  const dir = resolve(repoRoot, RESULTS_DIR);
-  if (!fileExists(dir)) {
-    try { ensureResultsExcluded(repoRoot); } catch { /* never fail a write over this */ }
-  }
-  mkdirSync(dir, { recursive: true });
+export function writeResultToDir(dir: string, r: PrismResult, id?: string): string {
+  if (id !== undefined && !RESULT_ID_RE.test(id)) throw new Error(`invalid result id: ${id}`);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const dest = join(dir, id !== undefined ? `${id}.json` : resultFileName(r));
   const tmp = `${dest}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(r, null, 2) + '\n', { mode: 0o600 });
@@ -410,15 +409,31 @@ export function writeResult(repoRoot: string, r: PrismResult, id?: string): stri
   return dest;
 }
 
+/**
+ * `id` (a ResultEntry id) rewrites that existing file in place instead of
+ * naming a new one: how a pending security-review record is completed.
+ *
+ * This is the legacy per-repo writer. Repo-scoped callers should use
+ * `writeRepoResult` from result-store.ts; home-level AWS checks still use this.
+ */
+export function writeResult(repoRoot: string, r: PrismResult, id?: string): string {
+  const dir = resolve(repoRoot, RESULTS_DIR);
+  if (!fileExists(dir)) {
+    try { ensureResultsExcluded(repoRoot); } catch { /* never fail a write over this */ }
+  }
+  return writeResultToDir(dir, r, id);
+}
+
 export interface ResultEntry {
   /** File name without `.json`: the result's stable id (used by report links). */
   id: string;
   result: PrismResult;
+  /** Absolute file this entry was read from, when known. */
+  path?: string;
 }
 
-/** Every parseable result with its id. Ids come from the directory listing, never from input. */
-export function readResultEntries(repoRoot: string): ResultEntry[] {
-  const dir = resolve(repoRoot, RESULTS_DIR);
+/** Every parseable result in `dir` with its id and path. Ids come from the directory listing, never from input. */
+export function readResultEntriesFromDir(dir: string): ResultEntry[] {
   let files: string[];
   try {
     files = readdirSync(dir).filter((f) => f.endsWith('.json'));
@@ -429,10 +444,15 @@ export function readResultEntries(repoRoot: string): ResultEntry[] {
   for (const f of files) {
     try {
       const r = JSON.parse(readFileSync(join(dir, f), 'utf8'));
-      if (r && r.schema_version === RESULT_SCHEMA_VERSION) out.push({ id: f.slice(0, -'.json'.length), result: r });
+      if (r && r.schema_version === RESULT_SCHEMA_VERSION) out.push({ id: f.slice(0, -'.json'.length), result: r, path: join(dir, f) });
     } catch { /* skip */ }
   }
   return out;
+}
+
+/** Every parseable result with its id. Ids come from the directory listing, never from input. */
+export function readResultEntries(repoRoot: string): ResultEntry[] {
+  return readResultEntriesFromDir(resolve(repoRoot, RESULTS_DIR));
 }
 
 /** Reads every parseable result file. Unparseable files are ignored, not fatal. */

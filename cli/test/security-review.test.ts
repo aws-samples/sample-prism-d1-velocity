@@ -14,6 +14,7 @@ import { collectCodewatch } from '../src/dashboard/codewatch.js';
 import { MARKER_PATH } from '../src/security/marker.js';
 import { SETUP_HINT, userSecurityPath } from '../src/security/config.js';
 import { writeResult, type PrismResult } from '../src/codewatch/results.js';
+import { readRepoResults } from '../src/codewatch/result-store.js';
 import { renderPage } from '../src/dashboard/page.js';
 
 // ---------------------------------------------------------------------------
@@ -162,10 +163,7 @@ function harness(s: State, o: { tracked?: boolean; sandbox?: boolean; cwd?: (rep
     deps, calls, lines, errs, outs, sleeps, ticks, gitCalls, repo,
     out: () => lines.join('\n'),
     writes: () => calls.filter((c) => writeVerbs.test(c[1] || '')).map((c) => `${c[0]} ${c[1]}`),
-    results: () => {
-      const dir = join(repo, '.prism', 'results');
-      try { return readdirSync(dir).map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8'))); } catch { return []; }
-    },
+    results: () => readRepoResults(repo),
     cleanup: () => rmSync(repo, { recursive: true, force: true }),
   };
 }

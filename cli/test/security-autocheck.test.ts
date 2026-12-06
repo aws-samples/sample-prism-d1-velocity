@@ -9,6 +9,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { makeResult, readResultEntries, writeResult, type PrismResult } from '../src/codewatch/results.js';
+import { readRepoResultEntries } from '../src/codewatch/result-store.js';
 import { CHECK_EVERY_MS, checkArgs, checkReason, MAX_IN_FLIGHT, PENTEST_CHECK_EVERY_MS, SecurityAutoCheck, type CheckRun, type PendingJob } from '../src/dashboard/security-autocheck.js';
 import { collectSecurityRuns, LOG_TAIL_LINES, securityRunLog } from '../src/dashboard/security-runs.js';
 import { deployingPentestResult } from '../src/security/pentest-deploy.js';
@@ -185,7 +186,7 @@ test('stdio transport: GET /api/security-check over `dashboard --serve-stdio` ki
     r.calls[0].answer({ code: 0, output: '', timedOut: false });
     await r.settle();
     assert.deepEqual((await dispatch(api, { id: 8, op: 'get', path: '/api/security-check' })).json, { pending: 0, checking: 0, due: 0, generation: 1, deploying: 0 });
-    assert.equal(readResultEntries(r.root)[0].result.status, 'findings');
+    assert.equal(readRepoResultEntries(r.root)[0].result.status, 'findings');
   } finally { r.cleanup(); }
 });
 
@@ -368,7 +369,7 @@ test('a deploying pentest: never checked with AWS; its step and log on the row; 
     alive = false;
     const b = await c.kick();
     assert.equal(b.deploying, 0); assert.equal(runs, 0); assert.equal(changes, 2);
-    const e = readResultEntries(root).find((x) => x.id === id)!;
+    const e = readRepoResultEntries(root).find((x) => x.id === id)!;
     assert.equal(e.result.status, 'error');
     assert.match(e.result.reason!, /^deploy interrupted: its process \(pid 4242\) stopped during "Pushing the image to ECR"; no pentest job was started$/);
     assert.equal(e.result.pentest!.stack, 'PrismPentest-demo-shop-abc', 'pushing: cdk deploy had begun, so the stack is kept');

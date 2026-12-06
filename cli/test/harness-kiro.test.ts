@@ -230,7 +230,7 @@ test('kiro finish gate: off by default; on, a secret blocks with JSON and one-ro
   assert.equal(s.decision, 'block', 'stop: no person channel in Kiro, so the agent is told to relay it');
   assert.match(s.reason, /PRISM harness review: stop/);
   assert.ok(s.reason.includes(KIRO_PERSON_NOTE));
-  assert.match(s.reason, /result: \.prism\/results\//, 'the person text, with the result file, is in the reason');
+  assert.match(s.reason, /result: .*repos[\\/]/, 'the person text, with the central result file, is in the reason');
   const again = runKiroHook('stop', payload('Stop', r), deps(r, on));
   assert.equal(again.stdout, '', 'the same stop again lets the prompt end');
   assert.equal(again.exit, 0);

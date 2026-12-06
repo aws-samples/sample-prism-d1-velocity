@@ -1,4 +1,3 @@
-import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -8,7 +7,7 @@ import { aws } from '../../utils/aws.js';
 import { run } from '../../utils/exec.js';
 import { getAssetPath } from '../../utils/root.js';
 import { describeUnexpectedError } from '../../security/errors.js';
-import { enableSecurity, type CdkEnv, type CdkRunner, type Deps, type SecurityOptions } from '../../security/setup.js';
+import { cdkSpawn, enableSecurity, npmInstall, type CdkEnv, type CdkRunner, type Deps, type SecurityOptions } from '../../security/setup.js';
 
 /** Room for the full synth and diff output of the whole app. */
 const CDK_OUTPUT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -27,7 +26,7 @@ function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
 function ensureInfraDeps(): void {
   if (existsSync(resolve(INFRA(), 'node_modules'))) return;
   console.log('Installing the CDK app dependencies (local, one time)...');
-  execFileSync('npm', ['install', '--no-audit', '--no-fund'], { cwd: INFRA(), stdio: 'inherit', env: cleanEnv({}) });
+  npmInstall(INFRA(), cleanEnv({}));
 }
 
 /**
@@ -42,12 +41,12 @@ function cdkRunner(opts: SecurityOptions): CdkRunner {
     synth(outDir, context, e) {
       ensureInfraDeps();
       const ctx = Object.entries(context).flatMap(([k, v]) => ['-c', `${k}=${v}`]);
-      const r = spawnSync(bin(), ['synth', '--quiet', '-o', outDir, ...ctx, ...profile], { cwd: INFRA(), env: env(e), encoding: 'utf8', maxBuffer: CDK_OUTPUT_MAX_BUFFER });
+      const r = cdkSpawn(bin(), ['synth', '--quiet', '-o', outDir, ...ctx, ...profile], { cwd: INFRA(), env: env(e), encoding: 'utf8', maxBuffer: CDK_OUTPUT_MAX_BUFFER });
       return { ok: r.status === 0, stdout: r.stdout || '', stderr: `${r.stderr || ''}${r.error ? r.error.message : ''}` };
     },
     diff(outDir, stack, e) {
       // cdk diff prints to stderr; keep both streams.
-      const r = spawnSync(bin(), ['diff', '--app', outDir, stack, '--exclusively', '--no-color', ...profile], { cwd: INFRA(), env: env(e), encoding: 'utf8', maxBuffer: CDK_OUTPUT_MAX_BUFFER });
+      const r = cdkSpawn(bin(), ['diff', '--app', outDir, stack, '--exclusively', '--no-color', ...profile], { cwd: INFRA(), env: env(e), encoding: 'utf8', maxBuffer: CDK_OUTPUT_MAX_BUFFER });
       return { ok: r.status === 0, output: `${r.stdout || ''}${r.stderr || ''}` };
     },
     deploy(outDir, stack, e, { approveAll }) {
@@ -55,7 +54,7 @@ function cdkRunner(opts: SecurityOptions): CdkRunner {
       // before IAM/security-group broadening. --yes is the user's explicit
       // approval, given after seeing the plan, so CDK is not asked again.
       const approval = approveAll ? ['--require-approval', 'never'] : [];
-      const r = spawnSync(bin(), ['deploy', '--app', outDir, stack, '--exclusively', ...approval, ...profile], { cwd: INFRA(), env: env(e), stdio: 'inherit' });
+      const r = cdkSpawn(bin(), ['deploy', '--app', outDir, stack, '--exclusively', ...approval, ...profile], { cwd: INFRA(), env: env(e), stdio: 'inherit' });
       return r.status === 0;
     },
   };

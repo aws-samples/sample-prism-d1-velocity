@@ -45,6 +45,7 @@ export interface Rig {
 
 export function rig(): Rig {
   const dir = tmp('repo');
+  process.env.PRISM_RESULTS_DIR = join(tmp('results'), 'store');
   git(dir, 'init', '-q', '-b', 'main', `--template=${tmp('tpl')}`);
   writeFileSync(join(dir, 'README.md'), '# x\n');
   mkdirSync(join(dir, 'src'));

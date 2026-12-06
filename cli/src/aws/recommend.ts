@@ -4,9 +4,10 @@
  * through --refresh, which runs aws check first) and no model calls.
  */
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { severityRank, type Finding, type IndeterminateReason, type Severity } from '../utils/audit.js';
-import { readResultEntries, RESULTS_DIR, type PrismResult, type ResultEntry } from '../codewatch/results.js';
+import { readResultsForRoot, resultEntryPath } from '../codewatch/result-store.js';
+import type { PrismResult, ResultEntry } from '../codewatch/results.js';
 import { resolveRegion } from '../security/setup.js';
 import { SECTIONS } from './check.js';
 import { ADVICE, GROUPS, type Effort } from './advice.js';
@@ -266,20 +267,20 @@ export function awsRecommend(input: RecommendOptions, d: CheckRunDeps): number {
     say('');
   }
   const roots = [...new Set([resultsRoot(d), d.home])];
-  const entry = latestCheck(roots.flatMap((root) => readResultEntries(root).map((e) => ({ ...e, root }))), account, region) as (ResultEntry & { root: string }) | null;
+  const entry = latestCheck(roots.flatMap((root) => readResultsForRoot(root, { home: d.home }).map((e) => ({ ...e, root }))), account, region) as (ResultEntry & { root: string }) | null;
   if (!entry) {
     const scope = [account ? `account ${account}` : '', region ? `region ${region}` : ''].filter(Boolean).join(', ');
     say(`No aws check result${scope ? ` for ${scope}` : ''}. Run prism-cli aws check first, or prism-cli aws recommend --refresh.`);
     return 1;
   }
-  const source = join(entry.root, RESULTS_DIR, `${entry.id}.json`);
+  const source = resultEntryPath(entry, entry.root);
   const c = entry.result.aws_check!;
   const groups = buildRecommendations(c.checks, { account: c.account, region: c.region });
   if (!account) say(`Using the latest result (${entry.result.aws_check!.account}); pass --account to choose another account.`);
   if (input.json) d.log(JSON.stringify({ schema: 'prism.aws-recommend.v1', account: entry.result.aws_check!.account, region: entry.result.aws_check!.region, checked_at: entry.result.started_at, sections: c.sections, source, groups }, null, 2));
   else for (const l of renderText(entry.result, groups, source)) d.log(l);
   if (input.markdown) {
-    const md = join(entry.root, RESULTS_DIR, `${entry.id}.recommend.md`);
+    const md = join(dirname(source), `${entry.id}.recommend.md`);
     writeFileSync(md, renderMarkdown(entry.result, groups, source), { mode: 0o600 });
     say(`Wrote ${md}`);
   }

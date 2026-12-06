@@ -14,12 +14,13 @@
  * per-repo threat model before each run would race between two developers.
  *
  * Account, region, credentials, the identity block, polling and the pending
- * record work as in `security code-review`. Results go to .prism/results/
- * with kind security-threat-model.
+ * record work as in `security code-review`. Results go to the central result
+ * store with kind security-threat-model.
  */
 import { realpathSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { makeResult, readResultEntries, writeResult, type Finding, type PrismResult, type ResultEntry, type Severity } from '../codewatch/results.js';
+import { makeResult, type Finding, type PrismResult, type ResultEntry, type Severity } from '../codewatch/results.js';
+import { readRepoResultEntries, writeRepoResult } from '../codewatch/result-store.js';
 import { explainAwsError, EXIT_PENDING, redact } from './errors.js';
 import {
   begin, checkedRoot, DETAILS_BATCH, needRepo, NOT_SET_UP, paged, parseLevel, parseTimeout, PARAM_SCAN_BUCKET, pollUntilDone, repoRelative,
@@ -479,7 +480,7 @@ export function toThreatModelResult(o: TmBase & { job: TmJob; threats: ThreatRow
 
 /** Records (pending, completed or failed) in this repo for this account, region and agent space, newest first. */
 export function threatModelRecords(root: string, account: string, region: string, space: string): ResultEntry[] {
-  return readResultEntries(root)
+  return readRepoResultEntries(root)
     .filter(({ result: r }) => r.kind === 'security-threat-model' && r.threat_model?.job_id
       && r.threat_model.account === account && r.threat_model.region === region && r.threat_model.agent_space_id === space)
     .sort((a, b) => b.result.started_at.localeCompare(a.result.started_at));
@@ -498,7 +499,7 @@ export function failOnThreat(ts: ThreatRow[], failOn: string | undefined): boole
 /** A FAILED / STOPPED job: saves the error result and prints why, with the unknowns hint for a client error. Exit 1. */
 function saveFailed(ctx: Ctx, json: boolean, result: PrismResult, job: TmJob, repo: RepoCtx, space: string, id?: string): number {
   const deps = ctx.deps as ReviewDeps;
-  const path = writeResult(repo.root, result, id);
+  const path = writeRepoResult(repo.root, result, id);
   if (json) deps.out(JSON.stringify(result, null, 2) + '\n');
   ctx.deps.log(`Error: job ${job.threatModelJobId} ended ${job.status}${job.reason ? `: ${redact(job.reason)}` : ''}`);
   if (job.errorCode === 'CLIENT_ERROR') for (const l of unknownsHint()) ctx.deps.log(l);
@@ -510,7 +511,7 @@ function saveFailed(ctx: Ctx, json: boolean, result: PrismResult, job: TmJob, re
 function finishThreats(ctx: Ctx, json: boolean, result: PrismResult, threats: ThreatRow[], repo: RepoCtx, job: TmJob, minLevel?: string, id?: string, tinyDocs?: string | null): void {
   const deps = ctx.deps as ReviewDeps;
   const shown = minLevel ? threats.filter((t) => sevRank(t.severity) >= sevRank(minLevel.toUpperCase()) && sevRank(t.severity) > 0) : threats;
-  const path = writeResult(repo.root, result, id);
+  const path = writeRepoResult(repo.root, result, id);
   const emptyHint = !threats.length && tinyDocs ? tinyDocs : null;
   if (json) { deps.out(JSON.stringify(result, null, 2) + '\n'); if (emptyHint) deps.err(emptyHint); deps.err(`Saved ${path}`); return; }
   const say = ctx.deps.log;
@@ -605,7 +606,7 @@ export async function securityThreatModel(input: ThreatModelOptions, deps: Revie
     const kept = { space, region: ctx.opts.region, account: id.account, threatModelId, tip, branch, scopeDocs: docPaths, startedAt: new Date(startedAt).toISOString() };
     let pendingId: string | undefined;
     try {
-      const p = writeResult(repo.root, pendingThreatModel({ ...kept, job }));
+      const p = writeRepoResult(repo.root, pendingThreatModel({ ...kept, job }));
       pendingId = basename(p, '.json');
       say(`Saved ${p} (pending)`);
     } catch (e) {
@@ -638,7 +639,7 @@ export async function securityThreats(input: ThreatsOptions, deps: ReviewDeps): 
   const say = input.json ? deps.err : deps.log;
   const root = checkedRoot(deps, input.path, say);
   if (!root) return 1;
-  say('Read-only (security threats): nothing in AWS will be changed; results are cached to .prism/results/.');
+  say('Read-only (security threats): nothing in AWS will be changed; results are cached in the central result store.');
   say('');
   const ctx = begin(input, deps, true, say, root);
   if (!ctx) return 1;

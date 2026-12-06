@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { aws } from '../src/utils/aws.js';
 import type { Finding } from '../src/utils/audit.js';
 import { readResults } from '../src/codewatch/results.js';
+import { readRepoResults } from '../src/codewatch/result-store.js';
 import { isWriteCall, type Resolved } from '../src/security/setup.js';
 import {
   ALL_CHECK_IDS, baselineSection, bedrockSection, prismSetupSection, SECTIONS, securityContext, selectSections, startupAdvisorSection,
@@ -141,13 +142,13 @@ test('awsCheck: read-only notice first, identity header, result saved with per-s
   assert.ok(h.lines.some((l) => l.startsWith(`Account:     ${ACCOUNT} (sandbox)`)));
   assert.match(out, /AWS account check/);
   assertReadOnly(calls);
-  const [r] = readResults(repo);
+  const [r] = readRepoResults(repo, { home: h.deps.home });
   assert.equal(r.kind, 'aws-check');
   assert.equal(r.aws_check!.account, ACCOUNT);
   assert.equal(r.aws_check!.region, REGION);
   assert.deepEqual(r.aws_check!.section_counts, { baseline: { pass: 0, fail: 7, indeterminate: 0 }, 'startup-advisor': { pass: 0, fail: 0, indeterminate: 1 } });
   assert.equal(r.aws_check!.fail_by_severity.HIGH, 3);
-  assert.match(value.path!, /\/\.prism\/results\/aws-\d{8}T\d+Z-[0-9a-f]{6}-aws-check\.json$/);
+  assert.match(value.path!, /repos[\\/][pr]-[a-f0-9]{24}[\\/]aws-\d{8}T\d+Z-[0-9a-f]{6}-aws-check\.json$/);
   assert.equal(value.path!.includes(ACCOUNT), false, 'no account id in the file name');
   assert.equal(r.aws_check!.profile_source, 'aws connect, user');
 });
