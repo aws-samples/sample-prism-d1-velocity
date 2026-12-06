@@ -17,6 +17,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import spawn from 'cross-spawn';
 import {
   CONFIG_PATH, isDefaultModel, MODEL_ID_RE, modelLabel, readEvalConfig, readPrismConfig, resolveReviewModel, reviewModelGitKey,
   REVIEWER_GIT_CONFIG_KEY, writeEvalConfig,
@@ -36,6 +37,61 @@ export const PRECEDENCE = {
 
 /** Claude Code's documented model aliases (`claude --help`). Neither tool has a model list that is sure to need no network. */
 export const CLAUDE_MODEL_SUGGESTIONS = ['sonnet', 'opus', 'haiku'];
+
+const KIRO_LIST_ARGS = ['chat', '--list-models', '--format', 'json'];
+const KIRO_LIST_TIMEOUT_MS = 20_000;
+
+/**
+ * The model ids `kiro-cli chat --list-models --format json` reports, without
+ * its `auto` default. Null when the command fails or its output is unusable.
+ * The dashboard uses this too, so its picker and `enable codewatch` agree.
+ */
+export function listKiroModels(bin = 'kiro-cli'): string[] | null {
+  const r = spawn.sync(bin, KIRO_LIST_ARGS, { encoding: 'utf8', timeout: KIRO_LIST_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+  if (r.error || r.status !== 0 || !r.stdout) return null;
+  return parseKiroModels(r.stdout);
+}
+
+/**
+ * The same lookup without blocking the caller, for the dashboard's request
+ * handlers. Resolves null on a spawn error, timeout or unusable output.
+ */
+export function listKiroModelsAsync(bin = 'kiro-cli'): Promise<string[] | null> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(bin, KIRO_LIST_ARGS, { stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      resolve(null);
+      return;
+    }
+    let stdout = '';
+    let settled = false;
+    const done = (models: string[] | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(models);
+    };
+    const timer = setTimeout(() => { child.kill(); done(null); }, KIRO_LIST_TIMEOUT_MS);
+    child.stdout?.on('data', (chunk: Buffer | string) => { stdout += chunk.toString(); });
+    child.on('error', () => done(null));
+    child.on('close', (code) => done(code === 0 ? parseKiroModels(stdout) : null));
+  });
+}
+
+function parseKiroModels(stdout: string): string[] | null {
+  try {
+    const start = stdout.indexOf('{');
+    if (start < 0) return null;
+    const models = JSON.parse(stdout.slice(start)).models;
+    if (!Array.isArray(models)) return null;
+    return models.map((m: { model_id?: unknown } | null) => m?.model_id)
+      .filter((id: unknown): id is string => typeof id === 'string' && MODEL_ID_RE.test(id) && !isDefaultModel(id));
+  } catch {
+    return null;
+  }
+}
 
 /** One `git config --list --show-scope` entry: the scope git reports (local, worktree, global, system, command). */
 export interface ScopedEntry { scope: string; key: string; value: string | null }

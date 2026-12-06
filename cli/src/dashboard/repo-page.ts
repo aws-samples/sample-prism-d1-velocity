@@ -204,7 +204,9 @@ function cwForm(repo, d, e) {
   form.append(scopes);
   if (e.scope !== 'default') form.append(el('div', { class: 'srow-ctl' }, el('label', { for: 'cw-reviewer' }, 'Reviewer'), sel),
     el('div', { class: 'srow-ctl' }, el('label', { for: 'cw-model' }, 'Model'), model, list, msg),
-    el('p', { class: 'fix' }, (t.suggestions || []).length ? 'Suggestions are ' + t.name + '\\'s documented aliases; any model id works.' : t.name + ' has no model list that is sure to work offline, so type the id (empty or auto: its default).'));
+    el('p', { class: 'fix' }, (t.suggestions || []).length
+      ? (t.id === 'kiro' ? 'Suggestions are models reported by kiro-cli; any model id works.' : 'Suggestions are ' + t.name + '\\'s documented aliases; any model id works.')
+      : t.name + ' has no model list that is sure to work offline, so type the id (empty or auto: its default).'));
   if (d.precedence) form.append(el('details', {}, el('summary', {}, 'Which setting wins'), el('p', { class: 'fix' }, 'Reviewer: ' + txt(d.precedence.reviewer)), el('p', { class: 'fix' }, 'Model: ' + txt(d.precedence.model))));
   if (e.scope === 'team') form.append(el('div', { class: 'callout warn', role: 'note' }, el('strong', {}, txt(d.teamFile) + ' is a repo file. '), 'Commit it to share the change; the CI eval gate reads it from the base branch too.'));
   const p = e.proposal;

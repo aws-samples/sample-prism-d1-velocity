@@ -5,13 +5,14 @@
  * (&scope=&reviewer=&model= or &reset=1), whether the team pin makes it moot
  * and, for the team scope, the .prism/config.json diff it would write.
  *
- * Read-only: one `git config --list` in the repo and one file read. The repo
- * id is matched against the dashboard's own scan list; nothing from the
- * request becomes a path or an argument. Writes go through the allowlisted
- * codewatch-reviewer-* actions (actions.ts), which run `prism-cli codewatch reviewer`.
+ * Read-only: one `git config --list` in the repo, one file read, and (when
+ * kiro-cli is installed) its model list. The repo id is matched against the
+ * dashboard's own scan list; nothing from the request becomes a path or an
+ * argument. Writes go through the allowlisted codewatch-reviewer-* actions
+ * (actions.ts), which run `prism-cli codewatch reviewer`.
  */
-import { ADAPTERS, detectReviewers, isReviewerId, REVIEWER_IDS, type ReviewerId } from '../codewatch/reviewers/index.js';
-import { CLAUDE_MODEL_SUGGESTIONS, PRECEDENCE, isScope, lineDiff, ORIGIN_LABEL, pinWarning, reviewerView, settingError, teamFiles } from '../codewatch/reviewer-settings.js';
+import { ADAPTERS, detectReviewers, findOnPath, isReviewerId, REVIEWER_IDS, type ReviewerId } from '../codewatch/reviewers/index.js';
+import { CLAUDE_MODEL_SUGGESTIONS, PRECEDENCE, isScope, lineDiff, listKiroModelsAsync, ORIGIN_LABEL, pinWarning, reviewerView, settingError, teamFiles } from '../codewatch/reviewer-settings.js';
 import { CONFIG_PATH, MODEL_ID_RE, reviewModelGitKey } from '../codewatch/config.js';
 import { repoId } from './actions.js';
 import { tildeHome } from './payload.js';
@@ -21,6 +22,30 @@ export interface ReviewerDeps {
   repoPaths(): Promise<string[]>;
   pathEnv?: string;
   git?: GitRunner;
+  /** Test seam; production uses kiro-cli's own model list. */
+  listKiroModels?: (bin: string) => string[] | null;
+}
+
+/** Kiro's list changes rarely; avoid running its CLI again on every card redraw. Failures are cached briefly. */
+export const KIRO_MODELS_CACHE_MS = 60_000;
+const FAILURE_CACHE_MS = 5_000;
+const modelCache = new Map<string, { at: number; ttl: number; models: Promise<string[] | null> }>();
+
+/** Model-picker suggestions for one reviewer; empty means manual entry. */
+async function modelSuggestions(reviewer: ReviewerId, installed: boolean, d: ReviewerDeps): Promise<string[]> {
+  if (reviewer === 'claude') return CLAUDE_MODEL_SUGGESTIONS;
+  if (!installed) return [];
+  const bin = findOnPath(ADAPTERS.kiro.binary, d.pathEnv ?? process.env.PATH);
+  if (!bin) return [];
+  // Test seam: production uses the async lookup below.
+  if (d.listKiroModels) return d.listKiroModels(bin) ?? [];
+  const hit = modelCache.get(bin);
+  if (hit && Date.now() - hit.at < hit.ttl) return (await hit.models) ?? [];
+  const entry = { at: Date.now(), ttl: KIRO_MODELS_CACHE_MS, models: listKiroModelsAsync(bin) };
+  modelCache.set(bin, entry);
+  const models = await entry.models;
+  if (models === null) entry.ttl = FAILURE_CACHE_MS;
+  return models ?? [];
 }
 
 export async function codewatchReviewer(d: ReviewerDeps, q: URLSearchParams): Promise<{ status: number; json: unknown }> {
@@ -31,8 +56,8 @@ export async function codewatchReviewer(d: ReviewerDeps, q: URLSearchParams): Pr
   const out = await (d.git ?? gitRunner)(path, GIT_CONFIG_LIST);
   const view = reviewerView(path, out === null ? [] : parseConfigList(out), detectReviewers(d.pathEnv ?? process.env.PATH));
   const labels = Object.fromEntries(Object.entries(ORIGIN_LABEL));
-  const tools = REVIEWER_IDS.map((t) => ({ id: t, name: ADAPTERS[t].displayName, binary: ADAPTERS[t].binary, installed: view.installed[t], modelKey: reviewModelGitKey(t),
-    suggestions: t === 'claude' ? CLAUDE_MODEL_SUGGESTIONS : [] }));
+  const tools = await Promise.all(REVIEWER_IDS.map(async (t) => ({ id: t, name: ADAPTERS[t].displayName, binary: ADAPTERS[t].binary, installed: view.installed[t], modelKey: reviewModelGitKey(t),
+    suggestions: await modelSuggestions(t, view.installed[t], d) })));
   const body: Record<string, unknown> = { repo: id, view, labels, tools, teamFile: CONFIG_PATH, modelPattern: MODEL_ID_RE.source, precedence: PRECEDENCE };
   const scope = q.get('scope');
   if (scope !== null) {
@@ -76,6 +101,6 @@ export async function codewatchDefaults(d: ReviewerDeps & { home: string; label?
   const available = detectReviewers(d.pathEnv ?? process.env.PATH);
   return {
     global, overrides, repoCount: paths.length, precedence: PRECEDENCE, modelPattern: MODEL_ID_RE.source,
-    tools: REVIEWER_IDS.map((t) => ({ id: t, name: ADAPTERS[t].displayName, binary: ADAPTERS[t].binary, installed: available.includes(t), modelKey: reviewModelGitKey(t), suggestions: t === 'claude' ? CLAUDE_MODEL_SUGGESTIONS : [] })),
+    tools: await Promise.all(REVIEWER_IDS.map(async (t) => ({ id: t, name: ADAPTERS[t].displayName, binary: ADAPTERS[t].binary, installed: available.includes(t), modelKey: reviewModelGitKey(t), suggestions: await modelSuggestions(t, available.includes(t), d) }))),
   };
 }

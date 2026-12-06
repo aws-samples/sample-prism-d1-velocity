@@ -19,6 +19,7 @@ import { NO_REMOTE_LABEL } from '../src/codewatch/pushbase.js';
 import { installHooks, uninstallHooks, retireLegacyCommitMsgHook, ensureResultsIgnored, PRE_PUSH_SCRIPT, PRE_COMMIT_SCRIPT } from '../src/codewatch/hooks.js';
 import { writeEvalConfig, readPrismConfig, resolveReviewModel, modelLabel, reviewModelGitKey } from '../src/codewatch/config.js';
 import { chooseModel, CLAUDE_MODEL_ALIASES, listKiroModels, type ModelPromptDeps } from '../src/commands/enable/codewatch.js';
+import { listKiroModelsAsync } from '../src/codewatch/reviewer-settings.js';
 
 const FIX = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'review');
 const fixture = (name: string) => readFileSync(join(FIX, name), 'utf8');
@@ -538,6 +539,13 @@ test('listKiroModels reads kiro-cli --list-models JSON and drops auto', () => {
   const k = exe(bin, 'kiro-cli', `echo '{"models":[{"model_id":"auto"},{"model_id":"model-a"},{"model_id":"bad id"}]}'`);
   assert.deepEqual(listKiroModels(k), ['model-a']);
   assert.equal(listKiroModels(exe(bin, 'broken', 'exit 1')), null);
+});
+
+test('listKiroModelsAsync reads the same JSON without blocking', async () => {
+  const bin = tmp('lm-async-bin');
+  const k = exe(bin, 'kiro-cli', `echo '{"models":[{"model_id":"auto"},{"model_id":"model-a"}]}'`);
+  assert.deepEqual(await listKiroModelsAsync(k), ['model-a']);
+  assert.equal(await listKiroModelsAsync(exe(bin, 'broken', 'exit 1')), null);
 });
 
 test('enable codewatch --model writes eval.model and keeps other keys; invalid writes nothing; auto clears', () => {

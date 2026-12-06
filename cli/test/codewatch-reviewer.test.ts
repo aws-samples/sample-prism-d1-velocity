@@ -9,11 +9,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applySetting, clearOverrides, lineDiff, pinWarning, reviewerView, settingError, teamFiles } from '../src/codewatch/reviewer-settings.js';
-import { codewatchReviewer } from '../src/dashboard/codewatch-reviewer.js';
+import { codewatchDefaults, codewatchReviewer } from '../src/dashboard/codewatch-reviewer.js';
 import { ActionRunner, repoId, type ScanRepo } from '../src/dashboard/actions.js';
 import { GIT_CONFIG_LIST, parseConfigList } from '../src/dashboard/setup.js';
 import { run } from '../src/utils/exec.js';
@@ -136,6 +136,29 @@ test('team diff: the file as it is and as it would be, line by line; a missing f
   const d = lineDiff(f.before!, f.after);
   assert.deepEqual(d.filter((l) => l[0] !== ' '), ['-    "reviewer": "kiro"', '+    "reviewer": "claude",', '+    "model": "sonnet"']);
   assert.ok(d.includes('   "team_id": "t1",'), 'unchanged lines stay');
+}));
+
+test('GET reviewer and defaults: Kiro model suggestions are discovered from kiro-cli', withRepo(async (repo) => {
+  const bin = tmp('models-bin');
+  const name = process.platform === 'win32' ? 'kiro-cli.cmd' : 'kiro-cli';
+  writeFileSync(join(bin, name), process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n');
+  if (process.platform !== 'win32') chmodSync(join(bin, name), 0o755);
+  const models = ['claude-sonnet-4.5', 'gpt-5.6-sol'];
+  const calls: string[] = [];
+  const d = {
+    repoPaths: async () => [repo], pathEnv: bin,
+    listKiroModels: (b: string) => { calls.push(b); return models; },
+  };
+  const id = repoId(repo);
+  const r = await codewatchReviewer(d, new URLSearchParams('repo=' + id)) as { status: number; json: any };
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.tools.find((t: any) => t.id === 'kiro').suggestions, models);
+  const defaults = await codewatchDefaults({ ...d, home: join(repo, '..') }) as any;
+  assert.deepEqual(defaults.tools.find((t: any) => t.id === 'kiro').suggestions, models);
+  assert.equal(calls.length, 2, 'both cards use the resolved kiro-cli path');
+  for (const c of calls) assert.equal(c.toLowerCase(), join(bin, name).toLowerCase());
+  const failed = await codewatchReviewer({ ...d, listKiroModels: () => null }, new URLSearchParams('repo=' + id)) as { json: any };
+  assert.deepEqual(failed.json.tools.find((t: any) => t.id === 'kiro').suggestions, [], 'an unavailable list leaves manual entry');
 }));
 
 test('GET /api/codewatch/reviewer: a scan-list id only; the view, tools and suggestions; a team proposal with its diff', withRepo(async (repo) => {
