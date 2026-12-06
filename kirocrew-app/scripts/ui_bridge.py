@@ -36,7 +36,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from prism_cli_path import launch_spec
+try:  # Kiro Crew loads scripts.ui_bridge as part of the app package.
+    from .prism_cli_path import launch_spec
+except ImportError:  # Standalone scripts and the app's tests import by file.
+    from prism_cli_path import launch_spec
 
 STDIO_PROTOCOL = "prism.dashboard.stdio"
 MIN_UI_API = 1
