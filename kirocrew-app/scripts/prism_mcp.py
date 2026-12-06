@@ -9,9 +9,10 @@ to the CLI and nothing here sits in the protocol stream.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 
-from prism_cli_path import app_data_dir, cli_env, load_config, resolve_cli
+from prism_cli_path import app_data_dir, cli_env, launch_spec, load_config, resolve_cli
 
 
 def main() -> int:
@@ -21,7 +22,12 @@ def main() -> int:
         # stderr only: stdout belongs to the MCP protocol.
         print(f"prism app: {reason}", file=sys.stderr)
         return 1
-    os.execve(path, [path, "mcp"], cli_env(path, os.environ))
+    env = cli_env(path, os.environ)
+    args, shell = launch_spec(path, ["mcp"])
+    if shell:
+        # Windows: the npm launcher is a .cmd; cmd.exe runs it with escaped argv.
+        return subprocess.run(args, env=env, shell=True).returncode
+    os.execve(path, [path, "mcp"], env)
     return 1  # not reached
 
 

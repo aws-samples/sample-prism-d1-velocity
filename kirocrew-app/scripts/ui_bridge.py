@@ -36,6 +36,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from prism_cli_path import launch_spec
+
 STDIO_PROTOCOL = "prism.dashboard.stdio"
 MIN_UI_API = 1
 #: The one place the app's minimum prism-cli is set: the page check, the install script
@@ -278,10 +280,12 @@ class Supervisor:
             raise BridgeError(f"prism-cli was not found ({reason}). {UPDATE_TEXT}", update=True)
         self._fingerprint = cli_fingerprint(cli)
         self.starts += 1
-        proc = await asyncio.create_subprocess_exec(
-            cli, "dashboard", "--serve-stdio", cwd=str(Path.home()), env=env,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-            limit=MAX_LINE)
+        args, shell = launch_spec(cli, ["dashboard", "--serve-stdio"])
+        io = dict(cwd=str(Path.home()), env=env, stdin=asyncio.subprocess.PIPE,
+                  stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=MAX_LINE)
+        # Windows: prism-cli.cmd through cmd.exe; every other launcher is argv.
+        proc = await (asyncio.create_subprocess_shell(args, **io) if shell
+                      else asyncio.create_subprocess_exec(*args, **io))
         self.proc = proc
         self._write_pid(proc.pid)
         assert proc.stdout is not None
