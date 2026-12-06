@@ -389,6 +389,15 @@ export async function enableKirocrew(opts: KirocrewOptions, d: KirocrewDeps): Pr
   d.log(`  ✓ Copied the app to ${tilde(plan.target, d.home)}`);
   const r = d.run(kc, args, WRITE_TIMEOUT_MS);
   if (!r.ok) {
+    if (args[1] === 'update' && /not available on native Windows/i.test(r.stderr)) {
+      // Kiro Crew's Windows CLI cannot reach the dashboard's Unix socket.
+      // Keep the staged app: the dashboard's Sync reads this source folder.
+      staged.commit();
+      d.error('Kiro Crew cannot update apps from its CLI on native Windows.');
+      d.error(`  The new app is staged at ${tilde(plan.target, d.home)}.`);
+      d.error('  In the Kiro Crew dashboard: Library -> PRISM -> ⋯ -> Details -> Sync.');
+      return 1;
+    }
     staged.restore();
     d.error(`Error: kirocrew ${args[0]} ${args[1]} failed: ${lastLine(r.stderr) || 'no output'}`);
     if (args[1] === 'update') d.error('  kirocrew app update needs a running Kiro Crew gateway.');

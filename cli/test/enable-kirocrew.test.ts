@@ -55,6 +55,7 @@ function infoJson(o: { version: string; source: string; enabled?: boolean; grant
 interface Fake {
   installed?: { version: string; source?: string; enabled?: boolean; grants?: string[] };
   fail?: string;
+  failStderr?: string;
   enableErr?: string;
   cron?: string;
   tty?: boolean;
@@ -77,7 +78,7 @@ function machine(f: Fake = {}) {
     run: (file, args): RunResult => {
       calls.push(args);
       const cmd = args.slice(0, 2).join(' ');
-      if (f.fail && args.join(' ').startsWith(f.fail)) return { ok: false, stdout: '', stderr: `${LOGS}gateway is not running` };
+      if (f.fail && args.join(' ').startsWith(f.fail)) return { ok: false, stdout: '', stderr: f.failStderr ?? `${LOGS}gateway is not running` };
       if (cmd === 'app info') {
         if (!f.installed) return { ok: false, stdout: '', stderr: `${LOGS}App 'prism' is not installed.` };
         return { ok: true, stdout: infoJson({ ...f.installed, source: f.installed.source ?? '/elsewhere/kirocrew-app' }), stderr: '' };
@@ -230,6 +231,23 @@ test('kirocrew update fails: the previous copy is put back, exit 1', async () =>
   assert.equal(existsSync(join(t, 'app.json')), false);
   assert.equal(existsSync(`${t}.prev`), false);
   assert.match(m.text(), /gateway is not running/);
+});
+
+test('Windows: a native-Windows update refusal keeps the staged app for the dashboard Sync', async () => {
+  const m = machine({
+    installed: { version: '0.2.1' },
+    fail: 'app update',
+    failStderr: "`kirocrew app update` is not available on native Windows (it needs the dashboard's Unix socket); nothing was updated. Press Update (or Sync) on the app's page in the dashboard.",
+  });
+  const t = targetDir(m.home);
+  mkdirSync(t, { recursive: true });
+  writeFileSync(join(t, 'old'), 'old');
+  assert.equal(await enableKirocrew({ yes: true }, m.deps), 1);
+  assert.equal(JSON.parse(readFileSync(join(t, 'app.json'), 'utf8')).version, '0.2.2', 'the new app stays staged');
+  assert.equal(existsSync(`${t}.prev`), false, 'the old copy is discarded');
+  assert.match(m.text(), /cannot update apps from its CLI on native Windows/);
+  assert.match(m.text(), /Library -> PRISM -> ⋯ -> Details -> Sync/);
+  assert.doesNotMatch(m.text(), /was put back/);
 });
 
 test('stageApp: rename into place, keep .prev until commit, restore puts it back', () => {
