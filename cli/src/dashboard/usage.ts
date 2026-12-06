@@ -12,16 +12,56 @@
  * default export is not used: it is the slowest one and only gave "Today".
  * codeburn's own charts are not rebuilt; the panel points at `codeburn web`.
  */
-import { execFile } from 'node:child_process';
+import spawn from 'cross-spawn';
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
-import { promisify } from 'node:util';
 import { findOnPath, toolVersion } from '../utils/tool-check.js';
 
-const execFileP = promisify(execFile);
 export const TOP_N = 5;
 const EXPORT_TIMEOUT_MS = 60_000;
+
+interface ExecResult { stdout: string; stderr: string }
+
+/**
+ * execFile's result shape on top of cross-spawn, so one launcher serves every
+ * platform. A non-zero exit rejects with its stderr; a spawn failure rejects
+ * as-is. Output is capped like execFile's maxBuffer.
+ */
+function execFileP(file: string, args: string[], opts: { timeout: number; maxBuffer: number }): Promise<ExecResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, { timeout: opts.timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '', bytes = 0, overflow = false;
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    const take = (which: 'out' | 'err', c: string) => {
+      bytes += Buffer.byteLength(c);
+      if (bytes > opts.maxBuffer) { overflow = true; child.kill(); return; }
+      if (which === 'out') stdout += c; else stderr += c;
+    };
+    child.stdout?.on('data', (c) => take('out', c));
+    child.stderr?.on('data', (c) => take('err', c));
+    child.on('error', reject);
+    child.on('close', (code, signal) => {
+      if (overflow) {
+        const e = new Error(`Command output exceeded ${opts.maxBuffer} bytes`) as Error & Record<string, unknown>;
+        e.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+        e.stdout = stdout;
+        e.stderr = stderr;
+        reject(e);
+        return;
+      }
+      if (code === 0 && !signal) return resolve({ stdout, stderr });
+      const e = new Error(`Command failed: ${file} ${args.join(' ')}`) as Error & Record<string, unknown>;
+      e.code = typeof code === 'number' ? code : 1;
+      e.stdout = stdout;
+      e.stderr = stderr;
+      e.signal = signal;
+      e.killed = child.killed;
+      reject(e);
+    });
+  });
+}
 
 export interface Totals { cost: number; calls: number; sessions: number }
 export interface UsagePanel {
@@ -113,7 +153,9 @@ export function realCodeburnExport(binary: string): CodeburnExport {
 export function exportFailure(e: any, dir: string | null, home: string = homedir()): string {
   if (e?.killed || e?.signal) return `codeburn did not answer within ${EXPORT_TIMEOUT_MS / 1000} s`;
   let line: string;
-  if (e?.code === 'ENOENT' && e?.syscall?.startsWith('spawn')) line = 'codeburn could not be started';
+  // A spawn failure also carries a string code (ENOENT, EACCES, EINVAL...).
+  // It is not a temp-file failure, which is the fallback below.
+  if (typeof e?.syscall === 'string' && e.syscall.startsWith('spawn')) line = 'codeburn could not be started';
   else if (typeof e?.code === 'number' || e?.stderr !== undefined) {
     line = String(e?.stderr || '').split('\n').map((l) => l.trim()).find(Boolean) || `codeburn exited with code ${e?.code ?? 'unknown'}`;
   } else if (e?.code === 'ENOENT' && e?.syscall === 'open') line = 'codeburn wrote no export file';

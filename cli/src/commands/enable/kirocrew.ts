@@ -320,7 +320,7 @@ export async function enableKirocrew(opts: KirocrewOptions, d: KirocrewDeps): Pr
   }
   const kc = findKirocrew(d.pathEnv, d.home);
   if (!kc) {
-    d.error('Kiro Crew is not installed: no kirocrew on PATH or in ~/.local/bin. Nothing was changed.');
+    d.error('Kiro Crew is not installed: no kirocrew on PATH or in its usual install folders. Nothing was changed.');
     d.error(`  Install Kiro Crew first: ${KIROCREW_INSTALL_DOCS}`);
     return 1;
   }

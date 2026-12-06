@@ -13,11 +13,36 @@ export const ENABLE_KIROCREW_CMD = 'prism-cli enable kirocrew';
 export const KIROCREW_INSTALL_DOCS = 'https://github.com/kirodotdev/KiroCrew/blob/main/docs/getting-started.md#installation';
 
 /**
- * `kirocrew` on PATH, else in ~/.local/bin (where a pip, pipx or uv tool
- * install puts it, and which a GUI-started process often lacks on PATH).
+ * Where a KiroCrew install puts its launcher when PATH does not have it.
+ *
+ * KiroCrew keeps a launcher in ~/.kiro/crew/kirocrew-bin, and the Windows
+ * Python install has Scripts/kirocrew.cmd under the app. GUI-started
+ * processes often see an older PATH, so both are checked directly;
+ * ~/.local/bin remains the pip, pipx and uv tool location on every platform.
  */
-export function findKirocrew(pathEnv: string | undefined, home: string): string | null {
-  return findOnPath('kirocrew', pathEnv) ?? findOnPath('kirocrew', join(home, '.local', 'bin'));
+export function kirocrewSearchDirs(home: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const dirs = [join(home, '.local', 'bin')];
+  const crewHome = env.KIROCREW_HOME || join(home, '.kiro', 'crew');
+  dirs.push(join(crewHome, 'kirocrew-bin'));
+  if (process.platform !== 'win32') return dirs;
+  const appDirs = [env.LOCALAPPDATA || join(home, 'AppData', 'Local'), env.ProgramFiles, env['ProgramFiles(x86)']].filter(Boolean) as string[];
+  for (const base of appDirs) {
+    dirs.push(join(base, 'KiroCrew', 'resources', 'backend-dist', 'kirocrew-backend', 'Scripts'));
+  }
+  return dirs;
+}
+
+/**
+ * `kirocrew` on PATH, else in one of its install folders.
+ */
+export function findKirocrew(pathEnv: string | undefined, home: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const onPath = findOnPath('kirocrew', pathEnv);
+  if (onPath) return onPath;
+  for (const dir of kirocrewSearchDirs(home, env)) {
+    const found = findOnPath('kirocrew', dir);
+    if (found) return found;
+  }
+  return null;
 }
 
 /** The bundled app folder, or null when this CLI was not built (a source checkout before npm run build). */
@@ -66,7 +91,7 @@ export interface KirocrewAppState {
 
 /** null when kirocrew is not on this machine: then neither `version` nor the Settings view mentions the app. */
 export function kirocrewAppState(o: { pathEnv?: string; home: string; env?: NodeJS.ProcessEnv; bundleDir?: string | null }): KirocrewAppState | null {
-  if (!findKirocrew(o.pathEnv ?? process.env.PATH, o.home)) return null;
+  if (!findKirocrew(o.pathEnv ?? process.env.PATH, o.home, o.env)) return null;
   const dir = o.bundleDir === undefined ? bundledAppDir() : o.bundleDir;
   const v = dir ? readManifest(dir)?.version : null;
   return { installed: installedAppVersion(o.home, o.env), bundled: typeof v === 'string' ? v : null };

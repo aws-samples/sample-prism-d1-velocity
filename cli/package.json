@@ -1,6 +1,6 @@
 {
   "name": "@prism-d1/cli",
-  "version": "1.21.15",
+  "version": "1.21.16",
   "description": "PRISM D1 Velocity CLI — AI development lifecycle assessment tool",
   "author": "andklee",
   "engines": {
@@ -36,10 +36,12 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "chalk": "^4.1.2",
     "commander": "^12.1.0",
+    "cross-spawn": "^7.0.6",
     "glob": "^13.0.6",
     "simple-git": "^3.36.0"
   },
   "devDependencies": {
+    "@types/cross-spawn": "^6.0.6",
     "@types/node": "^20.14.0",
     "tsx": "^4.16.0",
     "typescript": "^5.5.0"
