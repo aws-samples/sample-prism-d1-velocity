@@ -19,13 +19,14 @@ is reported and never fails the install.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import List, Mapping, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from prism_cli_path import cli_env, resolve_cli  # noqa: E402
+from prism_cli_path import cli_env, launch_spec, resolve_cli  # noqa: E402
 from ui_bridge import CLI_SPEC as SPEC, MIN_CLI_TEXT as MIN_TEXT, MIN_CLI_VERSION, UPDATE_CMD as HAND_CMD, version_tuple  # noqa: E402
 
 NODE_MIN = (22, 0, 0)
@@ -43,9 +44,13 @@ def say(msg: str) -> None:
 
 def run(argv: List[str], env: Mapping[str, str], timeout: int) -> Tuple[int, str]:
     """(exit code, stdout+stderr); 127 when the program is missing, 126 when it cannot run, 124 on a timeout."""
+    # Windows needs the .cmd shim (npm, prism-cli) and a cmd.exe launch; a bare
+    # name is not resolved to .cmd by CreateProcess.
+    exe = shutil.which(argv[0], path=env.get("PATH")) or argv[0]
+    args, shell = launch_spec(exe, argv[1:])
     try:
-        p = subprocess.run(argv, env=dict(env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=timeout)
+        p = subprocess.run(args, env=dict(env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=timeout, shell=shell)
     except FileNotFoundError:
         return 127, f"{argv[0]}: not found"
     except OSError as e:  # PermissionError (no exec bit), ENOEXEC, ...

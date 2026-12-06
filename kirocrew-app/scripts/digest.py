@@ -25,7 +25,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from prism_cli_path import app_data_dir, cli_env, load_config, resolve_cli
+from prism_cli_path import app_data_dir, cli_env, launch_spec, load_config, resolve_cli
 
 STATE_FILE = "digest-state.json"
 STATE_SCHEMA = 1
@@ -183,8 +183,10 @@ def run_dashboard(cfg: Dict[str, Any]) -> Dict[str, Any]:
     # With a stale usage cache the CLI prints the document, then waits for its codeburn refresh;
     # read only up to the closing line, give the refresh a moment, then stop the child, so that
     # wait cannot push this run past the cron's timeout.
-    proc = subprocess.Popen([cli, "dashboard", "--json"], cwd=str(Path.home()), env=cli_env(cli, os.environ),
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    args, shell = launch_spec(cli, ["dashboard", "--json"])
+    proc = subprocess.Popen(args, cwd=str(Path.home()), env=cli_env(cli, os.environ),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            shell=shell)
     lines: List[bytes] = []
 
     def read_doc() -> None:
