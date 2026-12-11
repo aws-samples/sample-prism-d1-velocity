@@ -12,7 +12,7 @@ import { type PrismResult } from '../codewatch/results.js';
 import { HOOK_MARKER, MANAGED_HOOKS } from '../codewatch/hooks.js';
 import { gitleaksInstallHint } from '../codewatch/gitleaks.js';
 import { GLOBAL_MARKER, globalHooksDir, globalStatus, OPT_OUT_KEY, type GlobalStatus } from '../codewatch/globalHooks.js';
-import { realpathSync } from 'node:fs';
+import { samePath } from '../codewatch/result-paths.js';
 import { modelLabel, readEvalConfig, resolveReviewModel, reviewModelGitKey, REVIEWER_GIT_CONFIG_KEY } from '../codewatch/config.js';
 import { detectReviewers, resolveReviewer, REVIEWER_IDS, type ReviewerId } from '../codewatch/reviewers/index.js';
 import { readSecurityMarker } from '../security/marker.js';
@@ -326,8 +326,9 @@ function readText(p: string): string | null {
 
 export interface CodewatchSetup {
   /**
-   * ok: codewatch runs here (per-repo hooks, or the global hooks).
-   * warn: the global hooks are installed but this repo's own core.hooksPath bypasses them.
+   * ok: codewatch is installed here (per-repo hooks, or the global hooks). With `managed`, the hooks
+   *   are in the repo but git uses another tool's hooks dir, so they run only if that dir calls them.
+   * warn: codewatch is not running here (see `cause`).
    * opted-out: git config prism.codewatch false.
    * missing: anything else (including hooks from before the rename).
    */
@@ -341,18 +342,25 @@ export interface CodewatchSetup {
   /** Review model label the pre-push review would use: an id, `auto` (kiro) or `default` (Claude Code). */
   model: string;
   detail: string;
-  /** Empty when ok, and when installing again would not change anything (installed-managed). */
+  /** Empty when ok. */
   fix: string;
   /**
-   * Why a warn row is a warning. installed-managed: our hooks are in the repo, but git uses another tool's hooks
-   * dir, which may not call them. managed: git uses another tool's hooks dir and the repo has no codewatch hooks.
+   * Why a warn row is a warning. managed: git uses another tool's hooks dir and the repo has no codewatch hooks.
    * inactive: the global codewatch hooks were set up but core.hooksPath no longer points at them.
    * bypassed: the repo's own core.hooksPath skips the global hooks.
    */
-  cause?: 'installed-managed' | 'managed' | 'inactive' | 'bypassed';
-  /** For installed-managed and managed: the hooks dir git uses here. */
+  cause?: 'managed' | 'inactive' | 'bypassed';
+  /** For cause managed: the hooks dir git uses here. */
   managedBy?: string;
+  /**
+   * An ok row installed per repo while git uses another tool's hooks dir (`path`, set in `origin`):
+   * codewatch runs if the hooks there call the repo's own hooks, which prism-cli cannot tell.
+   */
+  managed?: { path: string; origin: string };
 }
+
+/** The note an ok row with `managed` carries, on every surface. */
+export const managedNote = (path: string) => `runs if the hooks at ${path} call the repo's hooks`;
 
 /** Shell-quotes a path for the copy-paste fix line. */
 export function shellPath(p: string): string {
@@ -361,11 +369,6 @@ export function shellPath(p: string): string {
 
 export function enableCodewatchFix(repo: string): string {
   return `cd ${shellPath(repo)} && prism-cli enable codewatch`;
-}
-
-function samePath(a: string, b: string): boolean {
-  const n = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
-  return n(a) === n(b);
 }
 
 /** The only per-repo check: does codewatch run here (per repo or globally), and which reviewer would run. */
@@ -410,8 +413,8 @@ export function codewatchSetupFrom(repo: string, facts: GitFacts, g: GlobalStatu
   if (hp && !ownLocal && !viaGlobal) {
     const repoDir = facts.repoHooksDir;
     if (repoDir && !samePath(repoDir, hooksDir) && hookState(repoDir).every((x) => x.ours)) {
-      return { ...base, status: 'warn', fix: '', cause: 'installed-managed', managedBy: hp.value,
-        detail: `installed in this repo; runs only if the hooks at ${hp.value} call the repo's hooks` };
+      return { ...base, status: 'ok', fix: '', managed: { path: hp.value, origin: hp.origin },
+        detail: `installed in this repo; ${managedNote(hp.value)}` };
     }
     return { ...base, status: 'warn', fix: enableCodewatchFix(repo), cause: 'managed', managedBy: hp.value,
       detail: `git hooks are managed by ${hp.value}; install codewatch per repo` };

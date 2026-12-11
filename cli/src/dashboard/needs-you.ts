@@ -24,7 +24,12 @@ export interface NeedsItem {
   fixes: string[];
   /** Where the item opens when it is not a Settings tab (a pentest run's page). */
   href?: string;
+  /** How many warnings it stands for: the repos a grouped repo item covers. Absent: 1. */
+  count?: number;
 }
+
+/** The warning count every badge and the Settings warnings card show: one per item, a grouped repo item one per repo. */
+export const needsCount = (items: Pick<NeedsItem, 'count'>[]): number => items.reduce((n, x) => n + (x.count ?? 1), 0);
 
 /** The Claude Code plugin update, as the Agent hooks and Updates panes show it. */
 export const PLUGIN_UPDATE = ['claude plugin marketplace update prism-d1-velocity', 'claude plugin update prism@prism-d1-velocity'];
@@ -37,6 +42,8 @@ export interface NeedsInput {
   suggestions: Suggestion[];
   agentHooks: AgentHookStatus;
   version: Pick<VersionInfo, 'installed' | 'latest' | 'update'>;
+  /** The Repos section shows the machine hooks banner (another tool's hooks dir, or our global hooks reset): its warning is a Repos one. */
+  hooksBanner?: boolean;
   /** The Security runs rows (security-runs.ts): pentests whose environment is still up count. */
   runs?: Pick<SecurityRunRow, 'type' | 'status' | 'repo' | 'repo_id' | 'run_id' | 'job_id'>[];
 }
@@ -45,25 +52,25 @@ const needs = (s: CheckItem['status']) => s === 'missing' || s === 'warn';
 
 export function needsYou(d: NeedsInput): NeedsItem[] {
   const out: NeedsItem[] = [];
-  const add = (tab: NeedsTab, text: string, fixes: (string | null | undefined)[] = []) => out.push({ tab, text, fixes: fixes.filter((f): f is string => !!f) });
+  const add = (tab: NeedsTab, text: string, fixes: (string | null | undefined)[] = [], count = 1) =>
+    out.push({ tab, text, fixes: fixes.filter((f): f is string => !!f), ...(count > 1 ? { count } : {}) });
   for (const i of d.machine) {
     if (!needs(i.status)) continue;
-    const tab = i.id === 'codeburn-sync' ? 'sync' : i.id === 'aws-credentials' ? 'aws' : 'machine';
+    const tab = i.id === 'codeburn-sync' ? 'sync' : i.id === 'aws-credentials' ? 'aws' : i.id === 'codewatch-global' && d.hooksBanner ? 'repos' : 'machine';
     add(tab, i.help && i.status === 'missing' ? i.help.text : `${i.label}: ${i.detail}`, [i.fix]);
   }
   // A hooks dir another tool manages (or our reset global hooks) turns every repo into a warning: one item per cause, not per repo.
   const grouped = { managed: "don't have codewatch running: git hooks are managed elsewhere; install codewatch per repo (Settings › Repos › Install in all repos).",
-    inactive: "don't have codewatch running: the global codewatch hooks are no longer active; install codewatch per repo (Settings › Repos › Install in all repos).",
-    'installed-managed': "have codewatch installed, but it runs only if the hooks git uses call the repo's own hooks." } as const;
+    inactive: "don't have codewatch running: the global codewatch hooks are no longer active; install codewatch per repo (Settings › Repos › Install in all repos)." } as const;
   for (const r of d.setup.filter((x) => x.status === 'warn' && !(x.cause && x.cause in grouped))) add('repos', `${r.label}: ${r.detail}`, [r.fix]);
   for (const [cause, text] of Object.entries(grouped)) {
     const rows = d.setup.filter((x) => x.status === 'warn' && x.cause === cause);
     if (rows.length === 1) add('repos', `${rows[0].label}: ${rows[0].detail}`, [rows[0].fix]);
-    else if (rows.length) add('repos', `${rows.length} repos ${text}`);
+    else if (rows.length) add('repos', `${rows.length} repos ${text}`, [], rows.length);
   }
   const missing = d.setup.filter((x) => x.status === 'missing').length;
   const sg = d.suggestions.find((x) => x.id === 'codewatch-global');
-  if (missing) add('repos', `${missing} repo${missing === 1 ? " doesn't" : "s don't"} have codewatch yet.`, [sg ? sg.command : 'prism-cli enable codewatch']);
+  if (missing) add('repos', `${missing} repo${missing === 1 ? " doesn't" : "s don't"} have codewatch yet.`, [sg ? sg.command : 'prism-cli enable codewatch'], missing);
   for (const r of d.agentHooks.rows.filter((x) => x.state === 'outdated' || x.state === 'unreadable')) {
     const cmd = `prism-cli enable agent-hooks --client ${r.client}${r.scope === 'global' ? ' --global' : ''}`;
     add('agents', `${r.client} agent hooks (${r.scope}) are ${r.state === 'outdated' ? 'outdated' : `unreadable: ${r.error ?? ''}`}`, r.state === 'outdated' ? [cmd] : []);

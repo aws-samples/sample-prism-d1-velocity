@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import { agentHookStatus, enableAgentHooks, pluginPredatesHooks, type AgentHooksDeps, type AgentHookStatus } from '../src/commands/enable/harness-hooks.js';
 import { PLUGIN_ID } from '../src/commands/enable/claude-code.js';
 import { buildPayload, type DashboardPayload } from '../src/dashboard/payload.js';
+import { needsCount, needsYou } from '../src/dashboard/needs-you.js';
+import { globalHooksCheck } from '../src/dashboard/setup.js';
 import { renderPage } from '../src/dashboard/page.js';
 import { setupApi } from '../src/dashboard/setup-api.js';
 import { ActionRunner } from '../src/dashboard/actions.js';
@@ -127,7 +129,7 @@ test('settings: each tab has a count badge or a green dot; Needs you lists the i
   const badge = (id: string) => { const b = tab(page, id).childNodes[1] as FakeElement; return b.getAttribute('class') === 'okdot' ? 'dot' : b.textContent; };
   assert.equal(badge('agents'), '2', 'outdated kiro hooks and the old plugin');
   assert.equal(badge('updates'), '1');
-  assert.equal(badge('repos'), '1', "repos without codewatch: one item");
+  assert.equal(badge('repos'), '2', 'repos without codewatch: one warning per repo with nothing installed (no hooks banner)');
   const total = Number(badge('overview'));
   assert.ok(total >= 4);
   assert.equal(page.dom.byId['settings-badge'].textContent, String(total), 'the Settings tab carries the same count');
@@ -166,29 +168,65 @@ test('settings: repos with codewatch in a table, the rest behind one "enable for
   assert.match(d.textContent, /^Show the 1 repoRepoCodewatchSecurity Agentwithout/);
 });
 
-test('settings: another tool manages the hooks: a banner on top, repos without codewatch running as warning rows, Install in all repos', async () => {
+test('settings: another tool manages the hooks: the banner in Repos only, a per-repo install under Repos with codewatch with a note, the rest as warning rows', async () => {
   const p = await payload();
   p.machine.globalHooks = { state: 'elsewhere', hooksPath: '/opt/managed-hooks', dir: '', origin: '/etc/gitconfig', scope: 'system', forcible: false };
+  p.machine.setup = p.machine.setup.map((i) => (i.id === 'codewatch-global' ? globalHooksCheck(p.machine.globalHooks) : i));
   p.overview.setup = p.overview.setup.map((r) => r.name === 'with'
-    ? { ...r, status: 'warn' as const, cause: 'installed-managed' as const, fix: '', detail: "installed in this repo; runs only if the hooks at /opt/managed-hooks call the repo's hooks" }
+    ? { ...r, status: 'ok' as const, reviewer: 'kiro', fix: '', managed: { path: '/opt/managed-hooks', origin: '/etc/gitconfig' }, detail: "installed in this repo; runs if the hooks at /opt/managed-hooks call the repo's hooks" }
     : { ...r, status: 'warn' as const, cause: 'managed' as const, fix: 'cd x && prism-cli enable codewatch', detail: 'git hooks are managed by /opt/managed-hooks; install codewatch per repo' });
+  p.overview.counts.codewatch = 1;
+  p.needsYou = needsYou({ machine: p.machine.setup, setup: p.overview.setup, suggestions: [], agentHooks: hooks(), version: p.version!, hooksBanner: true });
   const all = { id: 'codewatch-repo-all', label: 'Install codewatch in all repos', command: 'prism-cli enable codewatch --repos', repo: false, url: false, confirm: true, readOnlyAws: false, installs: false, timeoutSec: 900, available: true };
   const repoIds = Object.fromEntries(p.repos.map((r) => [r.path, r.id]));
   const page = await runPage([p], '#settings/repos', { ...SETUP, repoIds, actions: [...SETUP.actions, all] });
   const root = page.dom.byId.settings;
-  const banner = root.all().find((e) => e.getAttribute('data-hooks-banner') === 'elsewhere')!;
-  assert.ok(banner, 'the machine-level warning');
-  assert.match(banner.textContent, /^Git hooks on this machine are managed by \/opt\/managed-hooks\.Set in \/etc\/gitconfig \(system config\)\.Codewatch will not override it\./);
+  const banners = root.all().filter((e) => e.getAttribute('data-hooks-banner') === 'elsewhere');
+  assert.equal(banners.length, 1, 'one machine-level warning');
+  const banner = banners[0];
+  assert.ok(pane(page, 'repos').all().includes(banner), 'inside the Repos section');
+  for (const id of ['overview', 'machine', 'agents', 'sync', 'aws', 'updates']) assert.ok(!pane(page, id).all().includes(banner), `not on ${id}`);
+  assert.match(banner.textContent, /^Git hooks on this machine are managed by \/opt\/managed-hooks\.Set in \/etc\/gitconfig \(system config\)\.Codewatch will not override it\. 1 repo has codewatch installed per repo\. Install it in the other 1 the same way:/);
   assert.ok(banner.querySelectorAll('button').some((b) => b.textContent === 'Install in all repos'));
-  const t = pane(page, 'repos').textContent;
-  assert.match(t, /Repos with codewatch0 of 2 repos/);
-  assert.match(t, /Repos where codewatch is not running2 repos/);
-  assert.match(t, /runs only if the hooks at \/opt\/managed-hooks call the repo's hooks/);
-  assert.doesNotMatch(t, /Repos without codewatch/, 'not hidden under not set up');
+  const sections = pane(page, 'repos').all().filter((e) => e.nodeName === 'SECTION');
+  const withCw = sections.find((e) => /^Repos with codewatch/.test(e.textContent))!;
+  const notRunning = sections.find((e) => /^Repos where codewatch is not running/.test(e.textContent))!;
+  assert.match(withCw.textContent, /^Repos with codewatch1 of 2 repos/);
+  assert.match(withCw.textContent, /with.*runs if the hooks at \/opt\/managed-hooks call the repo's hooks/, 'the per-repo install is listed with its note');
+  assert.match(notRunning.textContent, /^Repos where codewatch is not running1 repo/);
+  assert.doesNotMatch(notRunning.textContent, /runs if the hooks/, 'never under not running');
+  assert.match(notRunning.textContent, /without/);
+  assert.doesNotMatch(pane(page, 'repos').textContent, /Repos without codewatch/, 'not hidden under not set up');
+  const badge = (id: string) => { const b = tab(page, id).childNodes[1] as FakeElement; return b.getAttribute('class') === 'okdot' ? '0' : b.textContent; };
+  assert.equal(badge('repos'), '2', 'the one repo with nothing installed + 1 for the banner; the per-repo install adds nothing');
+  assert.equal(badge('machine'), String(needsCount(p.needsYou.filter((x) => x.tab === 'machine'))));
+  assert.ok(!p.needsYou.some((x) => x.tab === 'machine' && /managed by/.test(x.text)), 'the banner counts toward Repos, not This machine');
   const buttons = pane(page, 'repos').querySelectorAll('button').map((b) => b.textContent);
-  assert.equal(buttons.filter((b) => b === 'Enable codewatch').length, 1, 'an Install button only where installing changes something');
+  assert.equal(buttons.filter((b) => b === 'Enable codewatch').length, 1, 'an Install button only where nothing is installed');
   assert.ok(buttons.includes('Install in all repos'));
   assert.ok(!buttons.includes('Enable for every repo'), 'no global install over another tool');
+});
+
+test('needs you: Repos warnings = repos with nothing installed + 1 when the hooks banner shows; ok rows behind a managed dir add nothing', () => {
+  const row = (status: 'ok' | 'warn' | 'missing', o: Record<string, unknown> = {}) => ({ status, label: 'r', detail: 'd', fix: status === 'ok' ? '' : 'cd r && prism-cli enable codewatch', ...o });
+  const base = { suggestions: [], agentHooks: hooks(), version: { installed: '1.0.0', latest: '1.0.0', update: false } };
+  const managed = globalHooksCheck({ state: 'elsewhere', hooksPath: 'C:\\Program Files\\Tool\\hooks', dir: '', origin: 'C:/Program Files/Git/etc/gitconfig', scope: 'system', forcible: false });
+  const repos = (items: ReturnType<typeof needsYou>) => needsCount(items.filter((x) => x.tab === 'repos'));
+  // Banner shown: 3 managed repos with nothing installed, 2 installed per repo behind the managed dir.
+  const shown = needsYou({ ...base, machine: [managed], hooksBanner: true,
+    setup: [...[1, 2, 3].map(() => row('warn', { cause: 'managed' })), row('ok', { managed: { path: 'C:\\Program Files\\Tool\\hooks', origin: 'x' } }), row('ok', { managed: { path: 'x', origin: 'x' } })] });
+  assert.equal(repos(shown), 4, '3 repos + 1 banner');
+  assert.equal(needsCount(shown), 4, 'the Settings badge and the Settings warnings card');
+  // Only per-repo installs behind the managed dir: the banner alone.
+  assert.equal(repos(needsYou({ ...base, machine: [managed], hooksBanner: true, setup: [row('ok', { managed: { path: 'x', origin: 'x' } })] })), 1);
+  // No banner (no global hooks): repos with nothing installed only.
+  const off = globalHooksCheck({ state: 'not-installed', hooksPath: null, dir: '', origin: null, scope: null, forcible: false });
+  assert.equal(repos(needsYou({ ...base, machine: [off], setup: [row('missing'), row('missing'), row('ok')] })), 2);
+  // A broken global install is a machine warning with no banner: it never counts toward Repos.
+  const incomplete = globalHooksCheck({ state: 'incomplete', hooksPath: '~/.prism/hooks', dir: '', origin: 'x', scope: 'global', forcible: false } as never);
+  const inc = needsYou({ ...base, machine: [incomplete], setup: [row('missing')] });
+  assert.equal(repos(inc), 1);
+  assert.equal(needsCount(inc.filter((x) => x.tab === 'machine')), 1);
 });
 
 test('settings: Agent hooks tab: Install / Update / Remove per row (action ids only), the plugin version and Kiro Crew', async () => {

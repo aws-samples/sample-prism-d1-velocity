@@ -1861,6 +1861,15 @@ try {
         out.reposText = await settingsText(page);
         out.banner = await page.evaluate(() => document.querySelector('[data-hooks-banner]')?.innerText || '');
         out.globalButton = await page.evaluate(() => [...document.querySelectorAll('#settings button')].some((b) => b.offsetParent && b.textContent === 'Enable for every repo'));
+        // 1.21.22: the banner lives in the Repos section only, above the repo lists; the Repos badge counts it.
+        out.bannerPane = await page.evaluate(() => document.querySelector('[data-hooks-banner]')?.closest('[data-pane]')?.getAttribute('data-pane') || '');
+        out.reposBadge = await page.evaluate(() => document.querySelector('#tab-repos .badge')?.textContent || '0');
+        out.bannerElsewhere = {};
+        for (const t of ['overview', 'machine', 'agents', 'updates']) {
+          await page.goto(srv.base + '/#settings/' + t); await sleep(300);
+          out.bannerElsewhere[t] = await page.evaluate(() => [...document.querySelectorAll('[data-hooks-banner]')].some((b) => b.offsetParent));
+        }
+        await page.goto(srv.base + '/#settings/repos'); await sleep(300);
       }
       out[`layout${width}${theme}`] = await layoutCheck(page);
       await shot(page, `managed-repos-${width}-${theme}`);
@@ -1882,7 +1891,16 @@ try {
       out.drawer = await page.evaluate(() => document.getElementById('action-drawer')?.innerText || '');
       await page.goto(srv.base + '/#settings/repos'); await sleep(1200);
       out.afterText = await settingsText(page);
+      out.afterSections = await page.evaluate(() => [...document.querySelectorAll('[data-pane=repos] section')].filter((x) => x.offsetParent).map((x) => x.innerText));
+      out.afterBanner = await page.evaluate(() => document.querySelector('[data-hooks-banner]')?.innerText || '');
+      out.afterReposBadge = await page.evaluate(() => document.querySelector('#tab-repos .badge')?.textContent || '0');
       await shot(page, 'managed-installed-1280-dark');
+      // The front page: both repos in the codewatch list with the note, and the footer counts them.
+      await page.goto(srv.base + '/#'); await page.waitForSelector('#meta:not(:empty)'); await sleep(900);
+      out.frontMeta = await page.evaluate(() => document.getElementById('meta')?.innerText || '');
+      out.frontCodewatch = await page.evaluate(() => document.getElementById('codewatch')?.innerText || '');
+      out.frontNotes = await page.evaluate(() => [...document.querySelectorAll('#codewatch [data-cw-managed]')].map((x) => x.textContent));
+      await shot(page, 'managed-installed-front-1280-dark');
       await ctx.close();
     }
     // The shared UI over --serve-stdio (the VS Code extension and the Kiro Crew app load this bundle).
@@ -2817,14 +2835,25 @@ function verdicts(R) {
   }
   if (S.hookspath) {
     const H = S.hookspath;
-    add('HP1', 'a managed system core.hooksPath: a banner on top names the path and the file that sets it',
+    add('HP1', 'a managed system core.hooksPath: a banner in Settings › Repos names the path and the file that sets it',
       H.banner.includes('Git hooks on this machine are managed by ' + H.managedDir) && /Set in .*hookspath-system\/gitconfig \(system config\)/.test(H.banner) && /Codewatch will not override it/.test(H.banner), H.banner);
     add('HP2', 'repos without codewatch running are warning rows with Install buttons, not hidden under not set up; no global install offered',
       /Repos where codewatch is not running/.test(H.reposText) && /git hooks are managed by .*install codewatch per repo/.test(H.reposText) && !/Repos without codewatch/.test(H.reposText) && /Install in all repos/.test(H.reposText) && !H.globalButton, H.reposText.slice(0, 600));
     const bad = [[1280, 'dark'], [1280, 'light'], [360, 'dark'], [360, 'light']].filter(([w, t]) => { const l = H[`layout${w}${t}`]; return !l || l.scrollWidth > l.width; });
     add('HP3', 'the warnings fit from 360 px to 1280 px, light and dark (no sideways scroll)', !bad.length, JSON.stringify(bad));
-    add('HP4', 'Install in all repos: a confirm dialog with the command, then each repo installed; the rows say "runs only if"',
-      /prism-cli enable codewatch --repos/.test(H.dialog) && /Installed in \d+ repos?; 0 skipped; 0 failed/.test(H.drawer) && /runs only if the hooks at .*managed-hooks call the repo's hooks/.test(H.afterText), H.dialog.slice(0, 200) + ' | ' + H.drawer.slice(-300) + ' | ' + H.afterText.slice(0, 300));
+    add('HP4', 'Install in all repos: a confirm dialog with the command, then each repo installed; the rows say "runs if"',
+      /prism-cli enable codewatch --repos/.test(H.dialog) && /Installed in \d+ repos?; 0 skipped; 0 failed/.test(H.drawer) && /runs if the hooks at .*managed-hooks call the repo's hooks/.test(H.afterText), H.dialog.slice(0, 200) + ' | ' + H.drawer.slice(-300) + ' | ' + H.afterText.slice(0, 300));
+    {
+      const withCw = (H.afterSections || []).find((t) => /^Repos with codewatch/.test(t)) || '';
+      const notRunning = (H.afterSections || []).find((t) => /^Repos where codewatch is not running/.test(t)) || '';
+      add('HP7', 'per-repo installs behind the managed dir are under Repos with codewatch (2 of 2, with the note), never under not running',
+        /Repos with codewatch\s*2 of 2 repos/.test(withCw) && (withCw.match(/runs if the hooks at .*managed-hooks call the repo's hooks/g) || []).length === 2 && !notRunning && !/Repos without codewatch/.test(H.afterText), withCw.slice(0, 400) + ' | not running: ' + notRunning.slice(0, 200));
+      add('HP8', 'front page: both repos in the codewatch list with the note; the footer counts 2 with codewatch hooks installed',
+        /2 repos under .* · 2 with codewatch hooks installed/.test(H.frontMeta) && /demo-shop/.test(H.frontCodewatch) && /payments-api/.test(H.frontCodewatch) && H.frontNotes.length === 2 && /2 with hooks installed/.test(H.frontCodewatch), H.frontMeta + ' | ' + H.frontCodewatch.slice(0, 300) + ' | ' + JSON.stringify(H.frontNotes));
+      add('HP9', 'the hooks banner is in Settings › Repos only (not Overview, This machine, Agent hooks, Updates) and counts as 1 in the Repos badge',
+        H.bannerPane === 'repos' && Object.values(H.bannerElsewhere || {}).every((v) => !v) && H.reposBadge === '3' && /2 repos have codewatch installed per repo\./.test(H.afterBanner) && H.afterReposBadge === '1',
+        JSON.stringify({ pane: H.bannerPane, elsewhere: H.bannerElsewhere, before: H.reposBadge, after: H.afterReposBadge, banner: H.afterBanner.slice(0, 200) }));
+    }
     add('HP5', 'the same banner over --serve-stdio (the shared UI the editor and Kiro Crew hosts load)', H.stdioBanner.includes(H.managedDir), H.stdioBanner);
     add('HP6', 'global hooks reset: the banner says they are no longer active and core.hooksPath is unset; repos are warnings',
       /The global codewatch hooks are no longer active: core\.hooksPath is now unset/.test(H.inactiveBanner) && /Repos where codewatch is not running/.test(H.inactiveText) && H.inactiveLayout360 && H.inactiveLayout360.scrollWidth <= H.inactiveLayout360.width, H.inactiveBanner + ' | ' + H.inactiveText.slice(0, 300));

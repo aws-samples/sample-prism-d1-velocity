@@ -16,10 +16,11 @@
  * tests point all three at a scratch directory.
  */
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { run } from '../utils/exec.js';
+import { samePath } from './result-paths.js';
 import { BACKUP_SUFFIX, HOOK_MARKER, MANAGED_HOOKS, OPT_OUT_KEY, type ManagedHook } from './hooks.js';
 
 export const GLOBAL_MARKER = '# prism-codewatch-global';
@@ -38,11 +39,6 @@ export function expandHome(p: string, home: string = homedir()): string {
   if (p === '~') return home;
   if (p.startsWith('~/')) return join(home, p.slice(2));
   return p;
-}
-
-function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
-  return norm(a) === norm(b);
 }
 
 /** One core.hooksPath value as git reads it, with where it is set. */

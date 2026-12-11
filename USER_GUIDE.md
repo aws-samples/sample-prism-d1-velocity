@@ -884,8 +884,9 @@ local `core.hooksPath`, such as husky's). It never sets `core.hooksPath`. A hook
 moved to `<hook>.pre-prism` and runs first, with the same arguments and, for pre-push, the same
 stdin; its non-zero exit code stops the commit or push. Running it again changes nothing, and
 `enable codewatch --uninstall` puts the original hook back. With another tool's hooks directory in
-use, git runs these hooks only if that tool's hooks call the repo's own hooks, so the dashboard says
-"runs only if" rather than claiming codewatch runs.
+use, git runs these hooks only if that tool's hooks call the repo's own hooks. The dashboard counts
+such a repo as having codewatch (in the front page list and count, and under Repos with codewatch in
+Settings) and adds the note "runs if the hooks at <path> call the repo's hooks".
 
 ### Choosing the Reviewer
 
@@ -1502,10 +1503,11 @@ and its last run (by sync mode: local shows "local only" as info with how to joi
 a collector URL says to ask your platform team, with Setup instructions and Platform team guide links;
 admin lists the platform-team steps and `prism-cli team` commands), gitleaks, AWS credentials, and the global codewatch hooks (optional, so "not installed" is info and
 not a setup warning). Then one row per repo:
-codewatch installed (ok); warn, when the global hooks are installed but the repo's own
+codewatch installed (ok; with another tool's `core.hooksPath` in use and the per-repo hooks
+installed, ok with the note `installed in this repo; runs if the hooks at <path> call the repo's hooks`);
+warn, when the global hooks are installed but the repo's own
 `core.hooksPath` (husky and similar) bypasses them, when another tool's `core.hooksPath` is in use
-(`git hooks are managed by <path>; install codewatch per repo`, or, with the per-repo hooks
-installed, `installed in this repo; runs only if the hooks at <path> call the repo's hooks`), or when
+and the repo has no codewatch hooks (`git hooks are managed by <path>; install codewatch per repo`), or when
 the global codewatch hooks were set up but `core.hooksPath` no longer points at them; missing, including only one hook installed or
 hooks from before the codewatch rename; or opted out with `git config prism.codewatch false`. Repos covered by the global hooks are
 marked "(global)". Repos missing codewatch are collapsed into one group. Each problem row shows the
