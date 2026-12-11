@@ -166,8 +166,10 @@ test('status (d): our global hooks present, but core.hooksPath reset or replaced
 
 test('enable codewatch --global with a system value: refuses, names it, prints the per-repo commands (no TTY)', () => isolated((b) => {
   const dir = repo(b, 'one');
+  const spaced = repo(b, "it's here");
   setSystem(b, '/opt/managed-hooks');
   const r = cli(b, b.home, ['enable', 'codewatch', '--global', '--force']);
+  assert.ok(r.stderr.includes(`cd '${spaced.replace(/'/g, `'\\''`)}' && prism-cli enable codewatch`), 'a path with a space or quote is shell-quoted');
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /git hooks on this machine are managed by \/opt\/managed-hooks \(set in .*system-gitconfig, system config\); codewatch will not override it/);
   assert.match(r.stderr, /--force does not apply/);

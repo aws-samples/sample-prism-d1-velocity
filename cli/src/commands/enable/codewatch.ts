@@ -15,6 +15,7 @@ import { homedir } from 'node:os';
 import { describeHooksPath, globalHooksDir, installGlobal, OPT_OUT_KEY, readGlobalHooksPath, readHooksPaths, uninstallGlobal } from '../../codewatch/globalHooks.js';
 import { resolve } from 'node:path';
 import { discoverRepos } from '../../dashboard/repos.js';
+import { enableCodewatchFix } from '../../dashboard/setup.js';
 import { listKiroModels } from '../../codewatch/reviewer-settings.js';
 
 function ask(question: string): Promise<string> {
@@ -253,7 +254,7 @@ async function offerPerRepo(tty: boolean): Promise<boolean> {
   }
   console.error(`\n  Install codewatch per repo instead (${repos.length} repo${repos.length === 1 ? '' : 's'} under ~ without it). It writes`);
   console.error("  each repo's own .git/hooks, keeps any hook already there (it runs first) and never sets core.hooksPath:");
-  for (const p of repos.slice(0, PER_REPO_LISTED)) console.error(`    cd ${p} && prism-cli enable codewatch`);
+  for (const p of repos.slice(0, PER_REPO_LISTED)) console.error(`    ${enableCodewatchFix(p)}`);
   if (repos.length > PER_REPO_LISTED) console.error(`    ... and ${repos.length - PER_REPO_LISTED} more (Settings › Repos › Install in all repos in prism-cli dashboard)`);
   if (!tty) return false;
   const a = (await ask(`Install codewatch into each of these ${repos.length} repos now? [y/N] `)).toLowerCase();
