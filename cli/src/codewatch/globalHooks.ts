@@ -345,9 +345,10 @@ export interface GlobalStatus {
 export function globalStatus(home: string = homedir()): GlobalStatus {
   const dir = globalHooksDir(home);
   const { entries, effective: e } = readHooksPaths({ home });
-  const complete = MANAGED_HOOKS.every((h) => (readText(join(dir, h)) || '').includes(GLOBAL_MARKER));
+  const completeIn = (d: string) => MANAGED_HOOKS.every((h) => (readText(join(d, h)) || '').includes(GLOBAL_MARKER));
+  const complete = completeIn(dir);
   const base = { hooksPath: e?.value ?? null, dir, origin: e?.origin ?? null, scope: e?.scope ?? null, forcible: false };
-  if (e?.ours) return { ...base, state: complete || !samePath(e.dir!, dir) ? 'installed' : 'incomplete' };
+  if (e?.ours) return { ...base, state: completeIn(e.dir!) ? 'installed' : 'incomplete' };
   if (complete) return { ...base, state: 'inactive' };
   if (!e) return { ...base, state: 'not-installed' };
   const foreign = entries.filter((x) => !x.ours && x.value !== '');
