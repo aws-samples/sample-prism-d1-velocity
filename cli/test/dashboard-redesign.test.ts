@@ -260,6 +260,12 @@ test('page: a repo view hides Commits and Open findings when empty; the old inli
   assert.doesNotMatch(renderPage('N'), /Per repo|codewatchDetail|details\.repo/);
 });
 
+test('page: the Dashboard front page draws the cards, then Spend, then Codewatch', async () => {
+  const { p } = await fixture();
+  const ids = mainOf(await runPage([p])).childNodes.filter((c) => c instanceof FakeElement).map((e) => (e as FakeElement).getAttribute('id'));
+  assert.deepEqual(ids.slice(0, 3), ['summary', 'spend', 'codewatch'], ids.join(','));
+});
+
 test('page: empty sections are hidden and listed in the Get more from PRISM strip with their commands', async () => {
   const { p } = await fixture();
   const t = (await runPage([p])).text();
