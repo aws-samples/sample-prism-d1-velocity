@@ -32,9 +32,12 @@ function exe(dir: string, name: string, body: string): string {
 /** Runs fn with HOME and GIT_CONFIG_GLOBAL in a scratch dir, restoring both after. */
 function withFakeGlobal<T>(fn: (home: string, env: NodeJS.ProcessEnv) => T): T {
   const home = tmp('home');
-  const saved = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL };
+  const saved = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM };
   process.env.HOME = home;
   process.env.GIT_CONFIG_GLOBAL = join(home, '.gitconfig');
+  // The install now reads core.hooksPath at every scope: keep the machine's system config out.
+  process.env.GIT_CONFIG_SYSTEM = join(home, 'system-gitconfig');
+  writeFileSync(process.env.GIT_CONFIG_SYSTEM, '');
   assert.ok(process.env.GIT_CONFIG_GLOBAL.startsWith(tmpdir()), 'refusing to run against a real git config');
   try {
     return fn(home, { ...process.env });

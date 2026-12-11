@@ -191,6 +191,7 @@ test('each allowed action spawns the CLI binary (npm for the update) with a fixe
   const expected: Record<ActionId, { args: string[]; cwd: string; body?: Record<string, unknown>; npm?: true }> = {
     'codewatch-repo': { args: ['enable', 'codewatch'], cwd: REPO_A, body: { repo: repoId(REPO_A) } },
     'codewatch-global': { args: ['enable', 'codewatch', '--global'], cwd: '/work' },
+    'codewatch-repo-all': { args: ['enable', 'codewatch', '--repos', ...REPOS.map((r) => r.path)], cwd: '/work', body: { confirm: true } },
     'codewatch-reviewer-clone': { args: ['codewatch', 'reviewer', '--scope', 'clone', '--reviewer', 'claude', '--model', 'sonnet'], cwd: REPO_A, body: { repo: repoId(REPO_A), reviewer: 'claude', model: 'sonnet' } },
     'codewatch-reviewer-team': { args: ['codewatch', 'reviewer', '--scope', 'team', '--model', 'auto'], cwd: REPO_A, body: { repo: repoId(REPO_A), model: 'auto', confirm: true } },
     'codewatch-reviewer-global': { args: ['codewatch', 'reviewer', '--scope', 'global', '--reviewer', 'kiro', '--model', 'claude-sonnet-4.5'], cwd: '/work', body: { reviewer: 'kiro', model: 'claude-sonnet-4.5' } },

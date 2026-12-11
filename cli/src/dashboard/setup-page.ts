@@ -429,9 +429,11 @@ function machineSection(data) {
     if (i.id === 'codeburn-sync' || i.id === 'aws-credentials') continue;
     let ctl = null;
     if (i.id === 'codewatch-global' && i.status !== 'ok') {
-      const elsewhere = (data.machine.globalHooks || {}).state === 'elsewhere';
-      ctl = elsewhere ? copyOnly('prism-cli enable codewatch --global --force', 'replaces another global hooks path')
-        : runButton('codewatch-global', { label: 'Enable for every repo' });
+      const g = data.machine.globalHooks || {};
+      // Another tool's hooks dir is overridden only with --force, and only in the user's own global config.
+      ctl = g.state === 'elsewhere' && g.forcible ? copyOnly('prism-cli enable codewatch --global --force', 'replaces the hooks path in your global git config')
+        : g.state === 'elsewhere' || g.state === 'inactive' ? installAllButton(data)
+          : runButton('codewatch-global', { label: 'Enable for every repo' });
     } else if (i.fix) {
       ctl = copyOnly(i.fix, i.id === 'gitleaks' ? 'installs software' : i.id === 'codeburn' ? 'asks before installing' : null);
     }

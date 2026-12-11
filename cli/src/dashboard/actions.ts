@@ -50,7 +50,7 @@ import { tildeHome } from './payload.js';
 import { runWrittenSince, type RunStatus } from './security-runs.js';
 import { PENTEST_RUN_ENV } from '../security/pentest-deploy.js';
 
-export type ActionId = 'codewatch-repo' | 'codewatch-global'
+export type ActionId = 'codewatch-repo' | 'codewatch-repo-all' | 'codewatch-global'
   | 'codewatch-reviewer-clone' | 'codewatch-reviewer-team' | 'codewatch-reviewer-global'
   | 'codewatch-reviewer-clone-reset' | 'codewatch-reviewer-team-reset' | 'codewatch-reviewer-global-reset' | 'codewatch-reviewer-apply-all'
   | 'codeburn-local' | 'codeburn-systemd' | 'codeburn-team' | 'codeburn-team-yes' | 'codeburn-team-rerun'
@@ -136,6 +136,10 @@ const hooks = (client: 'kiro' | 'claude', global: boolean, remove: boolean): Act
 export const ACTIONS: Record<ActionId, ActionDef> = {
   'codewatch-repo': { label: 'Enable codewatch in this repo', args: ['enable', 'codewatch'], repo: true, timeoutMs: 2 * MIN },
   'codewatch-global': { label: 'Enable codewatch for every repo', args: ['enable', 'codewatch', '--global'], timeoutMs: 2 * MIN },
+  // The per-repo install in every repo of the server's own scan list; the CLI skips opted-out repos and repos that have the hooks.
+  'codewatch-repo-all': { label: 'Install codewatch in all repos', args: ['enable', 'codewatch', '--repos'], allRepos: true, confirm: true, timeoutMs: 15 * MIN,
+    confirmLabel: 'Yes, install codewatch in each repo that does not have it',
+    note: "Runs prism-cli enable codewatch --yes in each repo found that does not have the hooks (opted-out repos are skipped): hooks in the repo's own .git/hooks (a hook already there is kept and runs first; core.hooksPath is not changed), plus .prism/ rules and config, .gitleaks.toml and a .gitignore entry." },
   // The repo page's reviewer and model: git config or .prism/config.json only, in the picked repo. No AWS, no network.
   'codewatch-reviewer-clone': { label: 'Override the reviewer and model for this repo', args: ['codewatch', 'reviewer', '--scope', 'clone'], repo: true, pick: 'clone', timeoutMs: MIN,
     note: 'Writes git config --local prism.reviewer and prism.<tool>Model in this repo only (just you; nothing to commit). It wins over your default and the team file\'s reviewer.' },

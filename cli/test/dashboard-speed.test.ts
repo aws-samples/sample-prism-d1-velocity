@@ -280,7 +280,12 @@ test('one git call per repo gives the same answers as the old per-question calls
       const got = await readGitFacts(repo);
       const label = `${name}${withGlobal ? ' (global config)' : ''}`;
       assert.equal(norm(got.hooksDir), norm(want.hooksDir), `${label}: hooksDir`);
-      assert.deepEqual({ ...got, hooksDir: '' }, { ...want, hooksDir: '' }, `${label}: config answers`);
+      const { hooksPath: gotHp, repoHooksDir: gotRepoDir, ...gotOld } = got;
+      assert.deepEqual({ ...gotOld, hooksDir: '' }, { ...want, hooksDir: '' }, `${label}: config answers`);
+      // The effective core.hooksPath, as `git config --get` reads it (the last value wins).
+      const hp = spawnSync('git', ['-C', repo, 'config', '--get', 'core.hooksPath'], { encoding: 'utf8' });
+      assert.equal(gotHp?.value ?? null, hp.status === 0 && hp.stdout.trim() ? hp.stdout.trim() : null, `${label}: hooksPath`);
+      Object.assign(want, { hooksPath: gotHp, repoHooksDir: gotRepoDir });
       for (const g of [NOT_INSTALLED, { state: 'installed', hooksPath: '~/.prism/hooks', dir: '' } as GlobalStatus]) {
         assert.deepEqual(await codewatchSetup(repo, { pathEnv: tmp('p'), global: g }), codewatchSetupFrom(repo, want, g, tmp('p')), `${label}: setup result`);
       }

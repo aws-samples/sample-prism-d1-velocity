@@ -33,7 +33,7 @@ export const UPDATE_CMD = 'npm i -g @prism-d1/cli@latest';
 
 export interface NeedsInput {
   machine: CheckItem[];
-  setup: Pick<SetupRow, 'status' | 'label' | 'detail' | 'fix'>[];
+  setup: (Pick<SetupRow, 'status' | 'label' | 'detail' | 'fix'> & Pick<Partial<SetupRow>, 'cause'>)[];
   suggestions: Suggestion[];
   agentHooks: AgentHookStatus;
   version: Pick<VersionInfo, 'installed' | 'latest' | 'update'>;
@@ -51,7 +51,16 @@ export function needsYou(d: NeedsInput): NeedsItem[] {
     const tab = i.id === 'codeburn-sync' ? 'sync' : i.id === 'aws-credentials' ? 'aws' : 'machine';
     add(tab, i.help && i.status === 'missing' ? i.help.text : `${i.label}: ${i.detail}`, [i.fix]);
   }
-  for (const r of d.setup.filter((x) => x.status === 'warn')) add('repos', `${r.label}: ${r.detail}`, [r.fix]);
+  // A hooks dir another tool manages (or our reset global hooks) turns every repo into a warning: one item per cause, not per repo.
+  const grouped = { managed: "don't have codewatch running: git hooks are managed elsewhere; install codewatch per repo (Settings › Repos › Install in all repos).",
+    inactive: "don't have codewatch running: the global codewatch hooks are no longer active; install codewatch per repo (Settings › Repos › Install in all repos).",
+    'installed-managed': "have codewatch installed, but it runs only if the hooks git uses call the repo's own hooks." } as const;
+  for (const r of d.setup.filter((x) => x.status === 'warn' && !(x.cause && x.cause in grouped))) add('repos', `${r.label}: ${r.detail}`, [r.fix]);
+  for (const [cause, text] of Object.entries(grouped)) {
+    const rows = d.setup.filter((x) => x.status === 'warn' && x.cause === cause);
+    if (rows.length === 1) add('repos', `${rows[0].label}: ${rows[0].detail}`, [rows[0].fix]);
+    else if (rows.length) add('repos', `${rows.length} repos ${text}`);
+  }
   const missing = d.setup.filter((x) => x.status === 'missing').length;
   const sg = d.suggestions.find((x) => x.id === 'codewatch-global');
   if (missing) add('repos', `${missing} repo${missing === 1 ? " doesn't" : "s don't"} have codewatch yet.`, [sg ? sg.command : 'prism-cli enable codewatch']);
