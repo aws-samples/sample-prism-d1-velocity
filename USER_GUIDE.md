@@ -861,12 +861,31 @@ exit code passes through. Results are excluded locally through `.git/info/exclud
 
 | Option | Effect |
 |---|---|
-| `--force` | With `--global` only. If another tool already set a global `core.hooksPath`, the install is refused; `--force` saves that value, replaces it, and runs that directory's hooks after codewatch. `--global --uninstall` restores it |
+| `--force` | With `--global` only. If another tool set `core.hooksPath` in your own global git config (`~/.gitconfig`), the install is refused; `--force` saves that value, replaces it, and runs that directory's hooks after codewatch. `--global --uninstall` restores it. `--force` never replaces a value from the system config, an included file or the command line |
+| `--repos <dir...>` | The per-repo install (`enable codewatch --yes`) in each repo listed. Skips repos that are opted out or already have the hooks. Settings › Repos › **Install in all repos** runs it for every repo the dashboard found |
 | `git config prism.codewatch false` | Run in a repo to opt it out of codewatch, with the per-repo or the global hooks. Its own `.git/hooks` still run. `git config --global prism.codewatch false` turns codewatch off everywhere unless a repo sets it back to `true` |
 
 Running `enable codewatch` in a repo that the global hooks already cover installs the per-repo hooks
 into `.git/hooks`. git does not run them while the global `core.hooksPath` is set, so nothing runs
 twice.
+
+**When something else manages your git hooks.** Some tools manage git hooks through
+`core.hooksPath` (often at the system level) and reset other values. `--global` never overrides a
+`core.hooksPath` that is not its own, at any scope: system, global, an included file or the command
+line. It prints which directory manages the hooks and which file sets it (`git hooks on this machine
+are managed by <path> (set in <file>); codewatch will not override it`), and offers the per-repo
+install instead: in a terminal it asks to install into each repo it finds under your home directory;
+otherwise it prints the `cd <repo> && prism-cli enable codewatch` line for each. Check what git sees
+with `git config --show-origin --show-scope --get-all core.hooksPath`.
+
+The per-repo install writes `pre-commit` and `pre-push` into the repo's own hooks directory,
+`$(git rev-parse --git-common-dir)/hooks`, which all its worktrees share (or into the repo's own
+local `core.hooksPath`, such as husky's). It never sets `core.hooksPath`. A hook already there is
+moved to `<hook>.pre-prism` and runs first, with the same arguments and, for pre-push, the same
+stdin; its non-zero exit code stops the commit or push. Running it again changes nothing, and
+`enable codewatch --uninstall` puts the original hook back. With another tool's hooks directory in
+use, git runs these hooks only if that tool's hooks call the repo's own hooks, so the dashboard says
+"runs only if" rather than claiming codewatch runs.
 
 ### Choosing the Reviewer
 
@@ -1484,7 +1503,10 @@ a collector URL says to ask your platform team, with Setup instructions and Plat
 admin lists the platform-team steps and `prism-cli team` commands), gitleaks, AWS credentials, and the global codewatch hooks (optional, so "not installed" is info and
 not a setup warning). Then one row per repo:
 codewatch installed (ok); warn, when the global hooks are installed but the repo's own
-`core.hooksPath` (husky and similar) bypasses them; missing, including only one hook installed or
+`core.hooksPath` (husky and similar) bypasses them, when another tool's `core.hooksPath` is in use
+(`git hooks are managed by <path>; install codewatch per repo`, or, with the per-repo hooks
+installed, `installed in this repo; runs only if the hooks at <path> call the repo's hooks`), or when
+the global codewatch hooks were set up but `core.hooksPath` no longer points at them; missing, including only one hook installed or
 hooks from before the codewatch rename; or opted out with `git config prism.codewatch false`. Repos covered by the global hooks are
 marked "(global)". Repos missing codewatch are collapsed into one group. Each problem row shows the
 command that fixes it. A **Security Agent** column shows **machine setup** when the repo uses
@@ -1495,7 +1517,12 @@ checks the AWS side (see [Security Agent Setup](#security-agent-setup-enable-sec
 
 When the global hooks are not installed and at least two repos are missing codewatch, the page
 suggests covering them all with `prism-cli enable codewatch --global` (see
-[Codewatch (Local Git Hooks)](#codewatch-local-git-hooks)).
+[Codewatch (Local Git Hooks)](#codewatch-local-git-hooks)). When another tool manages the hooks through
+`core.hooksPath`, or the global codewatch hooks are no longer active, Settings shows that at the top
+with the managing path and the file that sets it, lists the repos where codewatch does not run as
+warnings with an Install button each, and offers **Install in all repos** (the per-repo install)
+instead of the global install. The status is read from git again on every refresh and by Re-check
+status.
 
 ### Security Agent Page
 
@@ -3422,7 +3449,7 @@ Options:
 |---|---|
 | Every commit fails with `unknown command 'codewatch'`, or the hooks say prism-cli is not on PATH | An older prism-cli is first on PATH (`which -a prism-cli`). The hooks probe for `codewatch pre-commit` and fall back to running gitleaks directly, so commits are still scanned, but nothing is recorded and pushes are not reviewed. Upgrade with `npm install -g @prism-d1/cli` or fix the PATH order |
 | Hooks never run in a repo that uses husky (or sets its own `core.hooksPath`) | A repo-local `core.hooksPath` overrides both the global hooks and `.git/hooks`. Check with `git config --show-origin core.hooksPath`. Either call `prism-cli codewatch pre-commit` and `prism-cli codewatch pre-push --remote "$1"` (with the pushed refs on stdin) from that tool's hooks, or remove the override |
-| `enable codewatch --global` refuses to install | Another tool owns the global `core.hooksPath`. Re-run with `--force` to chain its hooks after codewatch; `--global --uninstall` restores it |
+| `enable codewatch --global` refuses to install | git already uses another `core.hooksPath`; the message names it and the file that sets it. Install per repo (`prism-cli enable codewatch` in each repo, `--repos <dir...>`, or Settings › Repos › Install in all repos). Only when the value is in your own `~/.gitconfig` can `--force` replace it and chain its hooks after codewatch; `--global --uninstall` restores it |
 | A pushed commit is recorded as skipped with no pre-commit scan | It was committed with `--no-verify`, or created by a rebase, cherry-pick or merge, which run no commit hook. This is recorded on purpose so bypasses stay visible |
 | A warning says gitleaks is not installed and the commit was not scanned | Install gitleaks (see the codewatch [Prerequisites](#prerequisites-1)). Until then commits are allowed and recorded as `gitleaks-missing` |
 | The review reports "no reviewer" | Neither kiro-cli nor claude is on PATH in the shell that runs the push |

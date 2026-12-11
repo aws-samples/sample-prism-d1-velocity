@@ -384,10 +384,17 @@ test('machine row for the global hooks: ok, not installed, pointing elsewhere', 
   assert.equal(none.status, 'info', 'optional: not a setup warning');
   assert.equal(none.fix, '');
   assert.ok(none.detail.includes(GLOBAL_INSTALL_CMD), 'the command stays visible in the detail');
-  const other = globalHooksCheck({ state: 'elsewhere', hooksPath: '/opt/team', dir: '' });
+  const other = globalHooksCheck({ state: 'elsewhere', hooksPath: '/opt/team', dir: '', origin: '/h/.gitconfig', scope: 'global', forcible: true });
   assert.equal(other.status, 'warn');
-  assert.match(other.detail, /\/opt\/team/);
+  assert.match(other.detail, /managed by \/opt\/team \(set in \/h\/\.gitconfig\); codewatch will not override it/);
   assert.match(other.fix, /--global --force/);
+  // A system (or included) value: never --force, only the per-repo install.
+  const sys = globalHooksCheck({ state: 'elsewhere', hooksPath: '/opt/sys', dir: '', origin: '/etc/gitconfig', scope: 'system', forcible: false });
+  assert.doesNotMatch(sys.fix, /--force/);
+  assert.match(sys.fix, /per repo/);
+  const gone = globalHooksCheck({ state: 'inactive', hooksPath: null, dir: '' });
+  assert.equal(gone.status, 'warn');
+  assert.equal(gone.detail, 'the global codewatch hooks are no longer active: core.hooksPath is now unset');
 });
 
 test('repo status under the global hooks: ok (global), husky bypass warns, opt-out', () => withFakeGlobal(async (home) => {
@@ -433,12 +440,17 @@ test('global suggestion: shown at 2+ missing repos, hidden at 1 or when installe
   assert.match(info!.reason, /^2 repos don't have codewatch\. Cover all of them at once\.$/);
   assert.equal(globalSuggestion(NOT_INSTALLED, 1), null);
   assert.equal(globalSuggestion({ state: 'installed', hooksPath: 'x', dir: '' }, 30), null);
-  const warn = globalSuggestion({ state: 'elsewhere', hooksPath: '/opt/team-hooks', dir: '' }, 5);
+  const warn = globalSuggestion({ state: 'elsewhere', hooksPath: '/opt/team-hooks', dir: '', forcible: true }, 5);
   assert.equal(warn?.style, 'warn');
   assert.equal(warn?.command, GLOBAL_FORCE_CMD);
   assert.equal(warn?.currentHooksPath, '/opt/team-hooks');
   assert.match(warn!.reason, /\/opt\/team-hooks.*still runs its hooks/);
-  // an incomplete install is suggested like a fresh one
+  // A value --force may not replace (system, included): the per-repo install.
+  const sys = globalSuggestion({ state: 'elsewhere', hooksPath: '/opt/sys', dir: '', origin: '/etc/gitconfig', scope: 'system', forcible: false }, 5);
+  assert.deepEqual(sys && [sys.style, sys.command, sys.perRepo], ['warn', 'prism-cli enable codewatch', true]);
+  assert.match(sys!.reason, /managed by \/opt\/sys \(set in \/etc\/gitconfig\)/);
+  assert.equal(globalSuggestion({ state: 'inactive', hooksPath: null, dir: '' }, 2)?.perRepo, true);
+    // an incomplete install is suggested like a fresh one
   assert.equal(globalSuggestion({ state: 'incomplete', hooksPath: 'x', dir: '' }, 3)?.command, GLOBAL_INSTALL_CMD);
 });
 

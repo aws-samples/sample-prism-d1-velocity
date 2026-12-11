@@ -166,6 +166,31 @@ test('settings: repos with codewatch in a table, the rest behind one "enable for
   assert.match(d.textContent, /^Show the 1 repoRepoCodewatchSecurity Agentwithout/);
 });
 
+test('settings: another tool manages the hooks: a banner on top, repos without codewatch running as warning rows, Install in all repos', async () => {
+  const p = await payload();
+  p.machine.globalHooks = { state: 'elsewhere', hooksPath: '/opt/managed-hooks', dir: '', origin: '/etc/gitconfig', scope: 'system', forcible: false };
+  p.overview.setup = p.overview.setup.map((r) => r.name === 'with'
+    ? { ...r, status: 'warn' as const, cause: 'installed-managed' as const, fix: '', detail: "installed in this repo; runs only if the hooks at /opt/managed-hooks call the repo's hooks" }
+    : { ...r, status: 'warn' as const, cause: 'managed' as const, fix: 'cd x && prism-cli enable codewatch', detail: 'git hooks are managed by /opt/managed-hooks; install codewatch per repo' });
+  const all = { id: 'codewatch-repo-all', label: 'Install codewatch in all repos', command: 'prism-cli enable codewatch --repos', repo: false, url: false, confirm: true, readOnlyAws: false, installs: false, timeoutSec: 900, available: true };
+  const repoIds = Object.fromEntries(p.repos.map((r) => [r.path, r.id]));
+  const page = await runPage([p], '#settings/repos', { ...SETUP, repoIds, actions: [...SETUP.actions, all] });
+  const root = page.dom.byId.settings;
+  const banner = root.all().find((e) => e.getAttribute('data-hooks-banner') === 'elsewhere')!;
+  assert.ok(banner, 'the machine-level warning');
+  assert.match(banner.textContent, /^Git hooks on this machine are managed by \/opt\/managed-hooks\.Set in \/etc\/gitconfig \(system config\)\.Codewatch will not override it\./);
+  assert.ok(banner.querySelectorAll('button').some((b) => b.textContent === 'Install in all repos'));
+  const t = pane(page, 'repos').textContent;
+  assert.match(t, /Repos with codewatch0 of 2 repos/);
+  assert.match(t, /Repos where codewatch is not running2 repos/);
+  assert.match(t, /runs only if the hooks at \/opt\/managed-hooks call the repo's hooks/);
+  assert.doesNotMatch(t, /Repos without codewatch/, 'not hidden under not set up');
+  const buttons = pane(page, 'repos').querySelectorAll('button').map((b) => b.textContent);
+  assert.equal(buttons.filter((b) => b === 'Enable codewatch').length, 1, 'an Install button only where installing changes something');
+  assert.ok(buttons.includes('Install in all repos'));
+  assert.ok(!buttons.includes('Enable for every repo'), 'no global install over another tool');
+});
+
 test('settings: Agent hooks tab: Install / Update / Remove per row (action ids only), the plugin version and Kiro Crew', async () => {
   const page = await runPage([await payload()], '#settings/agents', SETUP);
   const t = pane(page, 'agents').textContent;

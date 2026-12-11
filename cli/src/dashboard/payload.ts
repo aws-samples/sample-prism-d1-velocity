@@ -83,6 +83,8 @@ export interface SetupRow {
   fix: string;
   /** Global hooks cover this repo. */
   global: boolean;
+  /** Why a warn row is a warning (setup.ts CodewatchSetup.cause). */
+  cause?: CodewatchSetup['cause'];
   /** Security Agent row for this repo. */
   security: SecuritySetup;
   /**
@@ -140,13 +142,28 @@ export interface Suggestion {
   missing: number;
   /** The foreign global core.hooksPath, for the warn variant. */
   currentHooksPath: string | null;
+  /** The global install cannot help (another tool's hooks dir, or ours was reset): install per repo. */
+  perRepo?: boolean;
 }
+
+/** The per-repo install, in a repo. */
+export const PER_REPO_CMD = 'prism-cli enable codewatch';
 
 /** Minimum missing repos before the global install is suggested; one repo is served by its own fix line. */
 export const SUGGEST_GLOBAL_MIN_MISSING = 2;
 
 export function globalSuggestion(g: GlobalStatus, missing: number): Suggestion | null {
   if (g.state === 'installed' || missing < SUGGEST_GLOBAL_MIN_MISSING) return null;
+  // Another tool's hooks dir (not in the user's own global config), or our global hooks reset: per repo only.
+  if ((g.state === 'elsewhere' && !g.forcible) || g.state === 'inactive') {
+    const why = g.state === 'inactive'
+      ? `the global codewatch hooks are no longer active (core.hooksPath is now ${g.hooksPath ?? 'unset'})`
+      : `git hooks on this machine are managed by ${g.hooksPath} (set in ${g.origin})`;
+    return {
+      id: 'codewatch-global', style: 'warn', command: PER_REPO_CMD, missing, currentHooksPath: g.hooksPath, perRepo: true,
+      reason: `${missing} repos don't have codewatch running: ${why}. Install codewatch per repo.`,
+    };
+  }
   if (g.state === 'elsewhere') {
     return {
       id: 'codewatch-global', style: 'warn', command: GLOBAL_FORCE_CMD, missing, currentHooksPath: g.hooksPath,
@@ -265,7 +282,7 @@ export async function buildPayload(opts: PayloadOptions): Promise<DashboardPaylo
   const usageP = (opts.usage || (async () => ({ usage: await collectUsage({ exporter: opts.exporter, pathEnv: opts.pathEnv }), cacheHit: false })))()
     .finally(() => { usageMs = Date.now() - tScan; });
   const g = globalStatus(opts.home || homedir());
-  const setupsP = mapLimit(d.repos, GIT_CONCURRENCY, (r) => codewatchSetup(r.path, { pathEnv: opts.pathEnv, global: g, git: opts.git }));
+  const setupsP = mapLimit(d.repos, GIT_CONCURRENCY, (r) => codewatchSetup(r.path, { pathEnv: opts.pathEnv, global: g, git: opts.git, home: opts.home }));
   // One turn of the event loop: a cache hit settles here, so its timing is not the sync work below.
   await new Promise((r) => setImmediate(r));
   const gitleaksAvailable = findOnPath('gitleaks', opts.pathEnv) !== null;
@@ -302,6 +319,7 @@ export async function buildPayload(opts: PayloadOptions): Promise<DashboardPaylo
   const setupRows = sortSetupRows(repos.map((r) => ({
     name: r.name, label: r.label, path: r.path, active: r.active, current: r.current, status: r.setup.status, reviewer: r.setup.reviewer, model: r.setup.model, detail: r.setup.detail, fix: r.setup.fix,
     global: r.setup.global,
+    ...(r.setup.cause ? { cause: r.setup.cause } : {}),
     security: r.security,
     // Bypassed repos (warn), set-up repos and repos with activity stay visible.
     // The machine setup applies to every repo, so it does not keep a quiet repo expanded.
@@ -320,7 +338,7 @@ export async function buildPayload(opts: PayloadOptions): Promise<DashboardPaylo
     gitleaksWarning: r.codewatch.secretScanning.unscannedCommits > 0,
     trend: rowTrend(r.codewatch.scans),
   })));
-  const suggestions = [globalSuggestion(g, setupRows.filter((r) => r.status === 'missing').length)].filter((x): x is Suggestion => x !== null);
+  const suggestions = [globalSuggestion(g, setupRows.filter((r) => r.status === 'missing' || r.cause === 'managed' || r.cause === 'inactive').length)].filter((x): x is Suggestion => x !== null);
   const version = await versionP;
   const agentHooks = (opts.agentHooks || ((repoRoot) => agentHookStatus({
     home: opts.machineDeps?.home || opts.home || homedir(), env: opts.machineDeps?.env || process.env, repoRoot, cli: prismCliCommand(ownCliLocation()),

@@ -6,12 +6,16 @@ import {
   REVIEWER_GIT_CONFIG_KEY, RULES_PATH, writeEvalConfig,
 } from '../../codewatch/config.js';
 import { gitleaksInstallHint, installGitleaksConfig } from '../../codewatch/gitleaks.js';
-import { ensureResultsIgnored, installHooks, resolveHooksDir, retireLegacyCommitMsgHook, uninstallHooks } from '../../codewatch/hooks.js';
+import { ensureResultsIgnored, HOOK_MARKER, installHooks, isOptedOut, MANAGED_HOOKS, repoHooksDir, retireLegacyCommitMsgHook, uninstallHooks } from '../../codewatch/hooks.js';
 import { ADAPTERS, detectReviewers, findOnPath, isReviewerId, REVIEWER_IDS, type ReviewerId } from '../../codewatch/reviewers/index.js';
 import { ensureRulesFile } from '../../codewatch/rules.js';
-import { existsSync } from 'node:fs';
-import { globalHooksDir, installGlobal, isOurHooksPath, OPT_OUT_KEY, readGlobalHooksPath, uninstallGlobal } from '../../codewatch/globalHooks.js';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { describeHooksPath, globalHooksDir, installGlobal, OPT_OUT_KEY, readGlobalHooksPath, readHooksPaths, uninstallGlobal } from '../../codewatch/globalHooks.js';
 import { resolve } from 'node:path';
+import { discoverRepos } from '../../dashboard/repos.js';
+import { enableCodewatchFix } from '../../dashboard/setup.js';
 import { listKiroModels } from '../../codewatch/reviewer-settings.js';
 
 function ask(question: string): Promise<string> {
@@ -109,14 +113,23 @@ export default {
     { flags: '--model <id>', description: `Review model: eval.model in .prism/config.json (with --global: git config --global prism.<tool>Model, for --reviewer's tool). auto or default clears it` },
     { flags: '--yes', description: 'Do not ask for the reviewer or model' },
     { flags: '--uninstall', description: 'Remove the hooks and restore any hooks they replaced' },
-    { flags: '--global', description: 'Install for every repo: hooks in ~/.prism/hooks and git config --global core.hooksPath' },
-    { flags: '--force', description: 'With --global: replace a global core.hooksPath set by another tool (its hooks are chained)' },
+    { flags: '--global', description: 'Install for every repo: hooks in ~/.prism/hooks and git config --global core.hooksPath. Refused when git already uses another core.hooksPath at any scope (system, global, included file, command line); it then offers the per-repo install' },
+    { flags: '--force', description: 'With --global: replace a core.hooksPath set in your own global git config (~/.gitconfig) by another tool; it is saved and its hooks are chained after codewatch. Never replaces a system, included or command-line value' },
+    { flags: '--repos <dir...>', description: 'Run the per-repo install (enable codewatch --yes) in each repo listed; skips opted-out repos and repos that already have the hooks' },
   ],
-  async action(opts: { reviewer?: string; model?: string; yes?: boolean; uninstall?: boolean; global?: boolean; force?: boolean }) {
+  async action(opts: { reviewer?: string; model?: string; yes?: boolean; uninstall?: boolean; global?: boolean; force?: boolean; repos?: string[] }) {
     const modelErr = opts.model !== undefined ? modelFlagError(opts.model) : null;
     if (modelErr) {
       console.error(`Error: ${modelErr}`);
       process.exit(1);
+    }
+    if (opts.repos) {
+      if (opts.global || opts.uninstall) {
+        console.error('Error: --repos takes no --global or --uninstall.');
+        process.exit(1);
+      }
+      if (installInRepos(opts.repos).failed.length) process.exitCode = 1;
+      return;
     }
     if (opts.global) return globalAction(opts);
 
@@ -126,15 +139,12 @@ export default {
       process.exit(1);
     }
     const gitRoot = top.stdout;
-    let hooksDir = resolveHooksDir(gitRoot);
-    // With the global hooks installed, git resolves this repo's hooks to
-    // ~/.prism/hooks. Per-repo hooks belong in the repo's own hooks dir, and
-    // must never overwrite the global scripts.
-    const coveredGlobally = isOurHooksPath(readGlobalHooksPath()) && hooksDir === globalHooksDir();
-    if (coveredGlobally) {
-      const common = run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-      hooksDir = resolve(common.ok ? common.stdout : resolve(gitRoot, '.git'), 'hooks');
-    }
+    // The repo's own hooks dir (shared by its worktrees), never a hooks dir another
+    // tool or the global install set through core.hooksPath.
+    const hooksDir = repoHooksDir(gitRoot);
+    const effective = readHooksPaths({ repo: gitRoot }).effective;
+    const coveredGlobally = !!effective?.ours;
+    const managedBy = effective && !effective.ours && effective.dir && resolve(effective.dir) !== resolve(hooksDir) ? effective : null;
 
     if (opts.uninstall) {
       for (const c of uninstallHooks(hooksDir)) console.log(`✓ ${c.hook}: ${c.action}`);
@@ -200,6 +210,9 @@ export default {
     if (coveredGlobally) {
       console.log('\n  Note: the global codewatch hooks (~/.prism/hooks) already cover this repo. While the global');
       console.log('  core.hooksPath is set, git does not run these per-repo hooks, so nothing runs twice.');
+    } else if (managedBy) {
+      console.log(`\n! git hooks here are managed by ${describeHooksPath(managedBy)}.`);
+      console.log(`  These hooks run only if the hooks there call the repo's own hooks ($(git rev-parse --git-common-dir)/hooks/<name>).`);
     }
 
     if (!findOnPath('gitleaks')) {
@@ -220,8 +233,53 @@ export default {
   },
 };
 
+/** The per-repo hooks are already in this repo's own hooks dir. */
+export function hasRepoHooks(repo: string): boolean {
+  const dir = repoHooksDir(repo);
+  return MANAGED_HOOKS.every((h) => { try { return readFileSync(resolve(dir, h), 'utf8').includes(HOOK_MARKER); } catch { return false; } });
+}
+
+/** Repos the per-repo install would change: found under the home directory, not opted out, hooks not there yet. */
+export function perRepoCandidates(cwd = process.cwd(), home = homedir()): string[] {
+  return discoverRepos({ cwd, home }).repos.map((r) => r.path).filter((p) => !isOptedOut(p) && !hasRepoHooks(p));
+}
+
+/** Shown when the global install is refused: the per-repo commands, or (in a terminal) an offer to run them. */
+const PER_REPO_LISTED = 20;
+async function offerPerRepo(tty: boolean): Promise<boolean> {
+  const repos = perRepoCandidates();
+  if (!repos.length) {
+    console.error('  Install codewatch per repo instead: cd <repo> && prism-cli enable codewatch');
+    return false;
+  }
+  console.error(`\n  Install codewatch per repo instead (${repos.length} repo${repos.length === 1 ? '' : 's'} under ~ without it). It writes`);
+  console.error("  each repo's own .git/hooks, keeps any hook already there (it runs first) and never sets core.hooksPath:");
+  for (const p of repos.slice(0, PER_REPO_LISTED)) console.error(`    ${enableCodewatchFix(p)}`);
+  if (repos.length > PER_REPO_LISTED) console.error(`    ... and ${repos.length - PER_REPO_LISTED} more (Settings › Repos › Install in all repos in prism-cli dashboard)`);
+  if (!tty) return false;
+  const a = (await ask(`Install codewatch into each of these ${repos.length} repos now? [y/N] `)).toLowerCase();
+  if (a !== 'y' && a !== 'yes') return false;
+  return installInRepos(repos).failed.length === 0;
+}
+
+/** Runs `enable codewatch --yes` in each repo (this same CLI), skipping opted-out repos and repos that already have the hooks. */
+export function installInRepos(repos: string[]): { installed: string[]; skipped: string[]; failed: string[] } {
+  const out = { installed: [] as string[], skipped: [] as string[], failed: [] as string[] };
+  for (const p of repos) {
+    const top = run('git', ['-C', p, 'rev-parse', '--show-toplevel']);
+    if (!top.ok) { console.log(`! ${p}: not a git repository; skipped`); out.failed.push(p); continue; }
+    if (isOptedOut(p)) { console.log(`- ${p}: opted out (git config ${OPT_OUT_KEY} false); skipped`); out.skipped.push(p); continue; }
+    if (hasRepoHooks(p)) { console.log(`- ${p}: codewatch hooks already installed`); out.skipped.push(p); continue; }
+    console.log(`\n== ${p}`);
+    const r = spawnSync(process.execPath, [...process.execArgv, process.argv[1], 'enable', 'codewatch', '--yes'], { cwd: top.stdout, stdio: 'inherit' });
+    (r.status === 0 ? out.installed : out.failed).push(p);
+  }
+  console.log(`\n✓ Installed in ${out.installed.length} repo${out.installed.length === 1 ? '' : 's'}; ${out.skipped.length} skipped; ${out.failed.length} failed.`);
+  return out;
+}
+
 /** `enable codewatch --global [--force] [--uninstall]`: needs no repo. */
-function globalAction(opts: { reviewer?: string; model?: string; uninstall?: boolean; force?: boolean }) {
+async function globalAction(opts: { reviewer?: string; model?: string; uninstall?: boolean; force?: boolean; yes?: boolean }) {
   if (opts.uninstall) {
     const r = uninstallGlobal();
     const cfg = {
@@ -261,11 +319,20 @@ function globalAction(opts: { reviewer?: string; model?: string; uninstall?: boo
     process.exit(1);
   }
   if (!r.ok) {
-    console.error(`Error: ${r.refused}.`);
-    console.error('  Another tool manages your global hooks, and replacing it would stop its hooks from running.');
-    console.error('  Re-run with --force to save that value, point core.hooksPath at ~/.prism/hooks, and run its');
-    console.error('  hooks after codewatch. --global --uninstall restores it.');
-    process.exit(1);
+    console.error(`! ${r.refused}.`);
+    if (r.forcible) {
+      console.error('  It is in your own global git config. To replace it anyway, saving it and running its hooks after');
+      console.error('  codewatch: prism-cli enable codewatch --global --force (--global --uninstall restores it).');
+    } else if (opts.force) {
+      console.error('  --force does not apply: it replaces only a value in your own global git config, never a system,');
+      console.error('  included or command-line one.');
+    }
+    if (readHooksPaths().effective?.ours) {
+      console.error('  The global codewatch hooks still override it; prism-cli enable codewatch --global --uninstall stops that.');
+    }
+    const installed = await offerPerRepo(!!process.stdin.isTTY && !opts.yes);
+    if (!installed) process.exit(1);
+    return;
   }
   console.log(`✓ Installed pre-commit and pre-push in ${r.dir}`);
   console.log(r.reinstalled ? '✓ Global core.hooksPath already points there (scripts refreshed)'

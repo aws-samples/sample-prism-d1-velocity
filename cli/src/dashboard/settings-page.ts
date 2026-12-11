@@ -111,7 +111,8 @@ function repoRowCells(r) {
     el('span', { class: 'fix' }, r.status === 'ok' ? 'reviewer ' + txt(r.reviewer || 'none') + (r.reviewer && r.model ? ', model ' + txt(r.model) : '') : txt(r.detail)));
   // The reviewer and model are changed on the repo page (one place); link there.
   if (ids[r.path]) cw.append(el('div', {}, el('a', { href: '#repo/' + ids[r.path], class: 'rlink', 'data-cw-link': '' }, 'Change reviewer or model →')));
-  if ((r.status === 'missing' || r.status === 'warn') && ids[r.path]) cw.append(el('div', { class: 'srow-ctl' }, runButton('codewatch-repo', { repo: ids[r.path], where: r.path, label: 'Enable codewatch' })));
+  // No button where installing again changes nothing (installed, but another tool's hooks dir decides whether it runs).
+  if ((r.status === 'missing' || r.status === 'warn') && r.fix && ids[r.path]) cw.append(el('div', { class: 'srow-ctl' }, runButton('codewatch-repo', { repo: ids[r.path], where: r.path, label: 'Enable codewatch' })));
   const sec = r.security || { status: 'missing' };
   const sc = el('div', {}, pill(sec.status === 'missing' ? 'missing' : 'ok', sec.status === 'in-use' ? 'in use' : sec.source === 'machine' ? 'machine setup' : sec.source === 'repo' ? 'repo override' : sec.status));
   // enable security is once per machine, from any directory: no cd.
@@ -210,8 +211,36 @@ function cwDefaultsFill(s) {
   }
 }
 
+/** Install in all repos: the per-repo install in each repo without codewatch (the CLI skips opted-out repos and repos that have it). */
+function installAllButton(data) {
+  const a = actionDef('codewatch-repo-all');
+  const need = (data.overview.setup || []).filter((r) => (r.status === 'missing' || r.status === 'warn') && r.fix);
+  if (!a || !a.available || !need.length) return null;
+  if (SNAPSHOT) return copyOnly('prism-cli enable codewatch', 'snapshot: copy only; run it in each repo');
+  const b = el('button', { type: 'button', class: 'run danger', 'data-cw-install-all': '' }, 'Install in all repos');
+  b.addEventListener('click', () => confirmRun(a, { list: need.map((r) => txt(r.label || r.name) + ' (' + txt(r.path) + ')'),
+    command: a.command + ' <the ' + (data.overview.counts.repos || need.length) + ' repos the dashboard found>' }));
+  return b;
+}
+
+/** The machine-level warning: another tool's hooks dir, or our global hooks no longer active. Null otherwise. */
+function hooksBanner(data) {
+  const g = data.machine.globalHooks || {};
+  if (g.state !== 'elsewhere' && g.state !== 'inactive') return null;
+  const head = g.state === 'inactive'
+    ? el('strong', {}, 'The global codewatch hooks are no longer active: core.hooksPath is now ', g.hooksPath ? el('code', {}, txt(g.hooksPath)) : 'unset', '.')
+    : el('strong', {}, 'Git hooks on this machine are managed by ', el('code', {}, txt(g.hooksPath)), '.');
+  return el('div', { class: 'callout warn', role: 'note', 'data-hooks-banner': g.state }, head,
+    g.origin ? el('div', { class: 'fix' }, 'Set in ', el('code', { class: 'path' }, txt(g.origin)), ' (' + txt(g.scope) + ' config).') : null,
+    el('div', {}, (g.state === 'elsewhere' ? 'Codewatch will not override it. ' : '') + "Install codewatch per repo: it goes into each repo's own .git/hooks, a hook already there keeps running first, and core.hooksPath is not changed."),
+    el('div', { class: 'srow-ctl' }, installAllButton(data), el('a', { href: '#settings/repos', class: 'rlink' }, 'See the repos →')));
+}
+
 /** Info (or warn) callout for the global install. */
 function suggestionCallout(sg) {
+  if (sg.perRepo) {
+    return el('div', { class: 'callout warn', role: 'note' }, el('strong', {}, sg.missing + " repos don't have codewatch running."), el('div', {}, txt(sg.reason)));
+  }
   if (sg.style === 'warn') {
     return el('div', { class: 'callout warn', role: 'note' },
       el('strong', {}, sg.missing + " repos don't have codewatch."),
@@ -223,22 +252,26 @@ function suggestionCallout(sg) {
     el('div', { class: 'fix' }, 'Applies to every repo on this machine, including new clones. Repos can opt out with ', el('code', {}, 'git config prism.codewatch false'), '.'));
 }
 
-/** Repos with codewatch in a table; the rest collapsed behind one "enable for every repo" item. */
+/** Repos with codewatch in a table; repos where it does not run as warnings; the rest collapsed behind one install item. */
 function reposPane(data) {
   const cwDefault = cwDefaultsSection();
   const rows = data.overview.setup || [];
-  const on = rows.filter((r) => r.status === 'ok' || r.status === 'warn'), off = rows.filter((r) => r.status !== 'ok' && r.status !== 'warn');
+  const on = rows.filter((r) => r.status === 'ok'), warn = rows.filter((r) => r.status === 'warn'), off = rows.filter((r) => r.status !== 'ok' && r.status !== 'warn');
   const head = ['Repo', 'Codewatch', 'Security Agent'];
   const recheck = el('button', { type: 'button', disabled: SNAPSHOT ? '' : null, title: SNAPSHOT ? 'Not in a static snapshot' : null }, 'Re-check status');
   recheck.addEventListener('click', async () => { recheck.disabled = true; try { await api('/api/recheck'); } catch (e) { /* load() reports */ } await load(); });
   const withCw = section('Repos with codewatch', on.length + ' of ' + data.overview.counts.repos + ' repos under ' + txt(data.scope.root_display),
     el('div', { class: 'srow-ctl' }, recheck, el('span', { class: 'fix' }, 'Codewatch hooks and Security Agent setup per repo, from local files.')),
     on.length ? table(head, on.map(repoRowCells)) : el('p', { class: 'empty' }, rows.length ? 'None yet.' : 'No git repositories found under ' + txt(data.scope.root_display) + '.'));
-  if (!off.length) return [cwDefault, withCw];
+  const g = data.machine.globalHooks || {};
+  const perRepo = (g.state === 'elsewhere' && !g.forcible) || g.state === 'inactive';
+  const warnSec = warn.length ? section('Repos where codewatch is not running', warn.length + ' repo' + (warn.length === 1 ? '' : 's'),
+    el('div', { class: 'srow-ctl', 'data-cw-warn': '' }, installAllButton(data)), table(head, warn.map(repoRowCells))) : null;
+  if (!off.length) return [cwDefault, withCw, warnSec];
   const sg = (data.suggestions || []).find((x) => x.id === 'codewatch-global');
-  const elsewhere = (data.machine.globalHooks || {}).state === 'elsewhere';
-  const all = elsewhere ? copyOnly('prism-cli enable codewatch --global --force', 'replaces another global hooks path') : runButton('codewatch-global', { label: 'Enable for every repo' });
-  return [cwDefault, withCw, section('Repos without codewatch', off.length + ' repo' + (off.length === 1 ? '' : 's'),
+  const all = g.state === 'elsewhere' && g.forcible ? copyOnly('prism-cli enable codewatch --global --force', 'replaces the hooks path in your global git config')
+    : perRepo ? (warnSec ? null : installAllButton(data)) : runButton('codewatch-global', { label: 'Enable for every repo' });
+  return [cwDefault, withCw, warnSec, section('Repos without codewatch', off.length + ' repo' + (off.length === 1 ? '' : 's'),
     sg ? suggestionCallout(sg) : null, all ? el('div', { class: 'srow-ctl' }, all) : null,
     el('details', { class: 'missing-group', 'data-key': 'settings:repos-off' }, el('summary', {}, 'Show the ' + off.length + ' repo' + (off.length === 1 ? '' : 's')), table(head, off.map(repoRowCells))))];
 }
@@ -341,7 +374,7 @@ async function renderSetup(data) {
   const checkAll = el('button', { type: 'button', disabled: SNAPSHOT ? '' : null, title: 'Re-run every local check' }, 'Check now');
   checkAll.addEventListener('click', async () => { checkAll.disabled = true; try { await api('/api/recheck'); } catch (e) { /* load() reports */ } await load(); });
   nav.append(el('div', { class: 'stabs-ctl' }, checkAll));
-  root.append(el('h2', { class: 'sr-only' }, 'Settings'), el('div', { class: 'setup-layout' }, nav, box));
+  root.append(el('h2', { class: 'sr-only' }, 'Settings'), hooksBanner(data) || '', el('div', { class: 'setup-layout' }, nav, box));
   selectTab(settingsRoute() || 'overview');
   for (const d of root.querySelectorAll('details[data-key]')) { const k = d.getAttribute('data-key'); if (openState.has(k)) d.open = openState.get(k); }
 }

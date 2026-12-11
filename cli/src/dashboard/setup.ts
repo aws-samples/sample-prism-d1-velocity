@@ -11,7 +11,7 @@ import { ENABLE_CODEBURN_CMD, lastSync, scheduleExists, schedulerName, systemdUs
 import { type PrismResult } from '../codewatch/results.js';
 import { HOOK_MARKER, MANAGED_HOOKS } from '../codewatch/hooks.js';
 import { gitleaksInstallHint } from '../codewatch/gitleaks.js';
-import { globalHooksDir, globalStatus, OPT_OUT_KEY, type GlobalStatus } from '../codewatch/globalHooks.js';
+import { GLOBAL_MARKER, globalHooksDir, globalStatus, OPT_OUT_KEY, type GlobalStatus } from '../codewatch/globalHooks.js';
 import { realpathSync } from 'node:fs';
 import { modelLabel, readEvalConfig, resolveReviewModel, reviewModelGitKey, REVIEWER_GIT_CONFIG_KEY } from '../codewatch/config.js';
 import { detectReviewers, resolveReviewer, REVIEWER_IDS, type ReviewerId } from '../codewatch/reviewers/index.js';
@@ -58,6 +58,8 @@ export interface MachineDeps {
 
 export const GLOBAL_INSTALL_CMD = 'prism-cli enable codewatch --global';
 export const GLOBAL_FORCE_CMD = 'prism-cli enable codewatch --global --force';
+/** The fix when the global install cannot (or no longer does) cover the repos. */
+export const PER_REPO_FIX = 'install codewatch per repo: Settings › Repos › Install in all repos, or cd <repo> && prism-cli enable codewatch';
 
 /** The machine row for the global hooks (~/.prism/hooks via git config --global core.hooksPath). */
 export function globalHooksCheck(g: GlobalStatus): CheckItem {
@@ -66,7 +68,10 @@ export function globalHooksCheck(g: GlobalStatus): CheckItem {
     case 'installed':
       return item('codewatch-global', label, 'ok', 'core.hooksPath -> ~/.prism/hooks; every repo is covered');
     case 'elsewhere':
-      return item('codewatch-global', label, 'warn', `global core.hooksPath points to ${g.hooksPath}`, `${GLOBAL_FORCE_CMD} (its hooks still run)`);
+      return item('codewatch-global', label, 'warn', `git hooks on this machine are managed by ${g.hooksPath} (set in ${g.origin}); codewatch will not override it`,
+        g.forcible ? `${GLOBAL_FORCE_CMD} (replaces the value in your global git config; its hooks still run), or ${PER_REPO_FIX}` : PER_REPO_FIX);
+    case 'inactive':
+      return item('codewatch-global', label, 'warn', `the global codewatch hooks are no longer active: core.hooksPath is now ${g.hooksPath ? `${g.hooksPath} (set in ${g.origin})` : 'unset'}`, PER_REPO_FIX);
     case 'incomplete':
       return item('codewatch-global', label, 'warn', 'core.hooksPath points to ~/.prism/hooks but its hooks are missing', GLOBAL_INSTALL_CMD);
     default:
@@ -195,6 +200,10 @@ export interface GitFacts {
   optedOut: boolean;
   /** `git config --local --get core.hooksPath` (this repo's own file, no includes), or null when unset or empty. */
   localHooksPath: string | null;
+  /** The core.hooksPath git uses here (the last value) with where it is set; null when unset or empty. */
+  hooksPath?: { value: string; scope: string; origin: string } | null;
+  /** Where `enable codewatch` writes this repo's hooks (hooks.ts repoHooksDir): the local core.hooksPath, else <common dir>/hooks. */
+  repoHooksDir?: string;
 }
 
 /** Runs `git -C <repo> <args>`; stdout, or null when git fails. Injected in tests. */
@@ -291,12 +300,15 @@ export function gitFactsFromConfig(repo: string, out: string | null, home: strin
     else hooksDir = resolve(repo, v);
   } else hooksDir = common ? join(common, 'hooks') : undefined;
 
+  const expand = (v: string) => (v === '~' || v.startsWith('~/') ? join(home, v.slice(1)) : v);
   return {
     hooksDir,
     reviewer: reviewer ? (reviewer.value ?? '').trim() : null,
     reviewModels,
     optedOut: optOut ? gitBool(optOut.value) === false : false,
     localHooksPath,
+    hooksPath: hp && hp.value ? { value: hp.value, scope: hp.scope, origin: hp.origin.replace(/^command line:$/, 'command line') } : null,
+    repoHooksDir: localHooksPath ? resolve(repo, expand(localHooksPath)) : common ? join(common, 'hooks') : fallback,
   };
 }
 
@@ -329,8 +341,17 @@ export interface CodewatchSetup {
   /** Review model label the pre-push review would use: an id, `auto` (kiro) or `default` (Claude Code). */
   model: string;
   detail: string;
-  /** Empty when ok. */
+  /** Empty when ok, and when installing again would not change anything (installed-managed). */
   fix: string;
+  /**
+   * Why a warn row is a warning. installed-managed: our hooks are in the repo, but git uses another tool's hooks
+   * dir, which may not call them. managed: git uses another tool's hooks dir and the repo has no codewatch hooks.
+   * inactive: the global codewatch hooks were set up but core.hooksPath no longer points at them.
+   * bypassed: the repo's own core.hooksPath skips the global hooks.
+   */
+  cause?: 'installed-managed' | 'managed' | 'inactive' | 'bypassed';
+  /** For installed-managed and managed: the hooks dir git uses here. */
+  managedBy?: string;
 }
 
 /** Shell-quotes a path for the copy-paste fix line. */
@@ -351,17 +372,19 @@ function samePath(a: string, b: string): boolean {
 export async function codewatchSetup(repo: string, deps: { pathEnv?: string; global?: GlobalStatus; git?: GitRunner; home?: string } = {}): Promise<CodewatchSetup> {
   const g = deps.global || globalStatus();
   const facts = await readGitFacts(repo, deps.git, deps.home);
-  return codewatchSetupFrom(repo, facts, g, deps.pathEnv);
+  return codewatchSetupFrom(repo, facts, g, deps.pathEnv, deps.home);
 }
 
 /** codewatchSetup from facts already read. */
-export function codewatchSetupFrom(repo: string, facts: GitFacts, g: GlobalStatus, pathEnv?: string): CodewatchSetup {
+export function codewatchSetupFrom(repo: string, facts: GitFacts, g: GlobalStatus, pathEnv?: string, home: string = homedir()): CodewatchSetup {
+  // The effective hooks dir, from this repo's config (read on every load; nothing cached).
   const hooksDir = facts.hooksDir;
-  const viaGlobal = g.state === 'installed' && samePath(hooksDir, globalHooksDir());
-  const state = MANAGED_HOOKS.map((h) => {
-    const t = readText(resolve(hooksDir, h));
-    return { h, ours: !!t && t.includes(HOOK_MARKER), old: !!t && !t.includes(HOOK_MARKER) && t.includes('# prism-cli enable security') };
+  const hookState = (dir: string) => MANAGED_HOOKS.map((h) => {
+    const t = readText(resolve(dir, h));
+    return { h, ours: !!t && t.includes(HOOK_MARKER), old: !!t && !t.includes(HOOK_MARKER) && t.includes('# prism-cli enable security'), global: !!t && t.includes(GLOBAL_MARKER) };
   });
+  const state = hookState(hooksDir);
+  const viaGlobal = samePath(hooksDir, globalHooksDir(home)) || state.every((x) => x.global);
   const choice = resolveReviewer({
     gitConfigValue: facts.reviewer,
     prismConfigValue: readEvalConfig(repo).reviewer,
@@ -381,8 +404,24 @@ export function codewatchSetupFrom(repo: string, facts: GitFacts, g: GlobalStatu
     return { ...base, status: 'ok', fix: '', detail: reviewer ? where : `${where}; no reviewer on PATH (install kiro-cli or Claude Code)` };
   }
   const local = facts.localHooksPath;
+  const hp = facts.hooksPath ?? null;
+  // Another tool's hooks dir: set at any scope but this repo's own local value, and not ours.
+  const ownLocal = !!hp && hp.scope === 'local' && local !== null && hp.value.trim() === local;
+  if (hp && !ownLocal && !viaGlobal) {
+    const repoDir = facts.repoHooksDir;
+    if (repoDir && !samePath(repoDir, hooksDir) && hookState(repoDir).every((x) => x.ours)) {
+      return { ...base, status: 'warn', fix: '', cause: 'installed-managed', managedBy: hp.value,
+        detail: `installed in this repo; runs only if the hooks at ${hp.value} call the repo's hooks` };
+    }
+    return { ...base, status: 'warn', fix: enableCodewatchFix(repo), cause: 'managed', managedBy: hp.value,
+      detail: `git hooks are managed by ${hp.value}; install codewatch per repo` };
+  }
+  if (g.state === 'inactive') {
+    return { ...base, status: 'warn', fix: enableCodewatchFix(repo), cause: 'inactive',
+      detail: `the global codewatch hooks are no longer active (core.hooksPath is now ${g.hooksPath ?? 'unset'}); install codewatch per repo` };
+  }
   if (local && g.state === 'installed') {
-    return { ...base, status: 'warn', fix: enableCodewatchFix(repo),
+    return { ...base, status: 'warn', fix: enableCodewatchFix(repo), cause: 'bypassed',
       detail: `this repo's core.hooksPath (${local}) bypasses the global hooks; install codewatch into it` };
   }
   const have = state.filter((x) => x.ours).map((x) => x.h);

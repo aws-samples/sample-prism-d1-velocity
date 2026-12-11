@@ -7,7 +7,8 @@
  * off a team's existing hook, and uninstall moves the backup back.
  */
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { run } from '../utils/exec.js';
 
 export const HOOK_MARKER = '# prism-cli enable codewatch';
@@ -83,12 +84,13 @@ ${HOOK_MARKER} -- pre-push local eval review (report only, never blocks).
 # Managed file. Remove with: prism-cli enable codewatch --uninstall
 HOOK_DIR=$(dirname "$0")
 PRISM_PUSH_INPUT=$(cat)
+prism_feed() { if [ -n "$PRISM_PUSH_INPUT" ]; then printf '%s\\n' "$PRISM_PUSH_INPUT"; fi; }
 if [ -x "$HOOK_DIR/pre-push${BACKUP_SUFFIX}" ]; then
-  printf '%s\\n' "$PRISM_PUSH_INPUT" | "$HOOK_DIR/pre-push${BACKUP_SUFFIX}" "$@" || exit $?
+  prism_feed | "$HOOK_DIR/pre-push${BACKUP_SUFFIX}" "$@" || exit $?
 fi
 ${OPT_OUT_CHECK}
 if command -v prism-cli >/dev/null 2>&1 && prism-cli codewatch pre-push --help 2>/dev/null | grep -q 'codewatch pre-push'; then
-  printf '%s\\n' "$PRISM_PUSH_INPUT" | prism-cli codewatch pre-push --remote "\${1:-}" || true
+  prism_feed | prism-cli codewatch pre-push --remote "\${1:-}" || true
 else
   echo "prism: prism-cli (with 'codewatch pre-push') is not on PATH; local review skipped (report only)." >&2
 fi
@@ -101,14 +103,21 @@ export const HOOK_SCRIPTS: Record<ManagedHook, string> = {
 };
 
 /**
- * Hooks directory as git resolves it: honours core.hooksPath and works in a
- * linked worktree, where `.git` is a file and `.git/hooks` does not exist.
+ * Where the per-repo install writes its hooks: the repo's own core.hooksPath
+ * when its local config sets one (husky and similar), else
+ * `$(git rev-parse --git-common-dir)/hooks`, which every linked worktree
+ * shares. A core.hooksPath from the system, global or an included config is
+ * never followed: that directory belongs to whatever set it. Nothing here sets
+ * core.hooksPath.
  */
-export function resolveHooksDir(gitRoot: string): string {
-  const abs = run('git', ['rev-parse', '--path-format=absolute', '--git-path', 'hooks']);
-  if (abs.ok && abs.stdout && isAbsolute(abs.stdout)) return abs.stdout;
-  const rel = run('git', ['rev-parse', '--git-path', 'hooks']);
-  return rel.ok && rel.stdout ? resolve(process.cwd(), rel.stdout) : resolve(gitRoot, '.git/hooks');
+export function repoHooksDir(gitRoot: string, home: string = homedir()): string {
+  const local = run('git', ['-C', gitRoot, 'config', '--local', '--get', 'core.hooksPath']);
+  if (local.ok && local.stdout) {
+    const v = local.stdout === '~' || local.stdout.startsWith('~/') ? join(home, local.stdout.slice(1)) : local.stdout;
+    return resolve(gitRoot, v);
+  }
+  const common = run('git', ['-C', gitRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir']);
+  return resolve(common.ok && common.stdout ? resolve(gitRoot, common.stdout) : resolve(gitRoot, '.git'), 'hooks');
 }
 
 function isOurs(path: string, markers: string[] = OWN_MARKERS): boolean {

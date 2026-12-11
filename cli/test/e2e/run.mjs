@@ -1838,6 +1838,81 @@ try {
       start: st.start.status, startExit: st.startDone?.exitCode, startCmd: st.startDone?.command, startOutcome: st.startDone?.outcome, again: { status: st.again.status, error: st.again.json?.error } };
     child.stdin.end();
   }
+  // ---------- 1.21.21: a core.hooksPath another tool manages (system scope), and our global hooks no longer active ----------
+  if (want('hookspath')) {
+    const out = { shots: [] };
+    R.suites.hookspath = out;
+    const settingsText = (page) => page.evaluate(() => document.getElementById('settings').innerText);
+    const shot = async (page, name) => { const p = join(SHOTS, `hookspath-${name}.png`); await page.screenshot({ path: p, fullPage: true }); out.shots.push(p); };
+    // (c) then (b): a system config sets core.hooksPath to a managed dir (the throwaway HOME's own file, never the host's).
+    const sysDir = join(SCRATCH, 'hookspath-system');
+    mkdirSync(join(sysDir, 'managed-hooks'), { recursive: true });
+    const sysFile = join(sysDir, 'gitconfig');
+    writeFileSync(sysFile, `[core]\n\thooksPath = ${join(sysDir, 'managed-hooks')}\n`);
+    const sysEnv = { PRISM_NO_UPDATE_CHECK: '1', GIT_CONFIG_NOSYSTEM: '0', GIT_CONFIG_SYSTEM: sysFile };
+    const srv = await live('hookspath', 'partial', sysEnv);
+    out.managedDir = join(sysDir, 'managed-hooks');
+    for (const [width, theme] of [[1280, 'dark'], [1280, 'light'], [360, 'dark'], [360, 'light']]) {
+      const { ctx, page, log } = await openCtx(srv, { width, height: 900 });
+      out[`log${width}${theme}`] = log;
+      await setTheme(page, theme);
+      await page.goto(srv.base + '/#settings/repos'); await page.waitForSelector('#meta:not(:empty)'); await sleep(900);
+      if (width === 1280 && theme === 'dark') {
+        out.reposText = await settingsText(page);
+        out.banner = await page.evaluate(() => document.querySelector('[data-hooks-banner]')?.innerText || '');
+        out.globalButton = await page.evaluate(() => [...document.querySelectorAll('#settings button')].some((b) => b.offsetParent && b.textContent === 'Enable for every repo'));
+      }
+      out[`layout${width}${theme}`] = await layoutCheck(page);
+      await shot(page, `managed-repos-${width}-${theme}`);
+      await ctx.close();
+    }
+    // Install in all repos: the confirm dialog, then the run; the rows turn into "runs only if".
+    {
+      const { ctx, page, log } = await openCtx(srv);
+      out.logRun = log;
+      await page.goto(srv.base + '/#settings/repos'); await sleep(900);
+      await page.locator('[data-cw-warn] button:has-text("Install in all repos")').click(); await sleep(300);
+      out.dialog = await page.evaluate(() => document.querySelector('dialog.confirm')?.innerText || '');
+      await page.screenshot({ path: join(SHOTS, 'hookspath-install-all-dialog.png') }); out.shots.push(join(SHOTS, 'hookspath-install-all-dialog.png'));
+      const cb = page.locator('dialog.confirm input[type=checkbox]');
+      if (await cb.count()) await cb.check();
+      await page.click('dialog.confirm button:not(:has-text("Cancel"))');
+      await page.waitForFunction(() => /exit 0|exited 0|done/i.test(document.getElementById('action-drawer')?.innerText || ''), null, { timeout: 120000 }).catch(() => {});
+      await sleep(1500);
+      out.drawer = await page.evaluate(() => document.getElementById('action-drawer')?.innerText || '');
+      await page.goto(srv.base + '/#settings/repos'); await sleep(1200);
+      out.afterText = await settingsText(page);
+      await shot(page, 'managed-installed-1280-dark');
+      await ctx.close();
+    }
+    // The shared UI over --serve-stdio (the VS Code extension and the Kiro Crew app load this bundle).
+    {
+      const ui = await stdioUi(srv.home, sysEnv);
+      await ui.page.evaluate(() => { location.hash = '#settings/repos'; }); await sleep(1500);
+      out.stdioBanner = await ui.page.evaluate(() => document.querySelector('[data-hooks-banner]')?.innerText || '');
+      out.stdioLog = ui.log;
+      await ui.page.screenshot({ path: join(SHOTS, 'hookspath-stdio-repos.png'), fullPage: true }); out.shots.push(join(SHOTS, 'hookspath-stdio-repos.png'));
+      await ui.close();
+    }
+    // (d) our global hooks are in ~/.prism/hooks, but core.hooksPath was reset (unset).
+    const gone = await live('hookspath-inactive', 'partial', { PRISM_NO_UPDATE_CHECK: '1' }, (home) => {
+      mkdirSync(join(home, '.prism', 'hooks'), { recursive: true });
+      for (const h of ['pre-commit', 'pre-push']) writeFileSync(join(home, '.prism', 'hooks', h), '#!/bin/sh\n# prism-cli enable codewatch\n# prism-codewatch-global\nexit 0\n', { mode: 0o755 });
+    });
+    {
+      const { ctx, page, log } = await openCtx(gone);
+      out.logInactive = log;
+      await page.goto(gone.base + '/#settings/repos'); await sleep(900);
+      out.inactiveBanner = await page.evaluate(() => document.querySelector('[data-hooks-banner]')?.innerText || '');
+      out.inactiveText = await settingsText(page);
+      await shot(page, 'inactive-repos-1280-dark');
+      await page.setViewportSize({ width: 360, height: 900 }); await sleep(400);
+      out.inactiveLayout360 = await layoutCheck(page);
+      await shot(page, 'inactive-repos-360-dark');
+      await ctx.close();
+    }
+  }
+
   // ---------- stdio: the shared UI bundle (dist/ui) over dashboard --serve-stdio, as an editor or Kiro Crew host loads it ----------
   // No server: Chromium serves only the bundle's files from a made-up origin (page.route), the page posts through
   // bridge.js to a stand-in host here, and the host relays each request to a real --serve-stdio child.
@@ -2739,6 +2814,20 @@ function verdicts(R) {
       b.findings === 18 && JSON.stringify(b.chips) === '["All 18","Critical 7","High 10","Medium 1"]' && T.critical === 7
       && /The full threat statement number 0.*Recommendation 0\..*payments webhook, admin console.*src\/file0\.ts/.test(T.firstThreat || ''), JSON.stringify({ n: b.findings, chips: b.chips, crit: T.critical, first: (T.firstThreat || '').slice(0, 300) }));
     add('TM4', 'no sideways scroll at 1280 or 390 px (overview open), and the light theme keeps 4.5:1', b.scroll <= 1 && T.phone <= 1 && !(T.contrast || []).length, JSON.stringify({ s: b.scroll, phone: T.phone, c: T.contrast }).slice(0, 300));
+  }
+  if (S.hookspath) {
+    const H = S.hookspath;
+    add('HP1', 'a managed system core.hooksPath: a banner on top names the path and the file that sets it',
+      H.banner.includes('Git hooks on this machine are managed by ' + H.managedDir) && /Set in .*hookspath-system\/gitconfig \(system config\)/.test(H.banner) && /Codewatch will not override it/.test(H.banner), H.banner);
+    add('HP2', 'repos without codewatch running are warning rows with Install buttons, not hidden under not set up; no global install offered',
+      /Repos where codewatch is not running/.test(H.reposText) && /git hooks are managed by .*install codewatch per repo/.test(H.reposText) && !/Repos without codewatch/.test(H.reposText) && /Install in all repos/.test(H.reposText) && !H.globalButton, H.reposText.slice(0, 600));
+    const bad = [[1280, 'dark'], [1280, 'light'], [360, 'dark'], [360, 'light']].filter(([w, t]) => { const l = H[`layout${w}${t}`]; return !l || l.scrollWidth > l.width; });
+    add('HP3', 'the warnings fit from 360 px to 1280 px, light and dark (no sideways scroll)', !bad.length, JSON.stringify(bad));
+    add('HP4', 'Install in all repos: a confirm dialog with the command, then each repo installed; the rows say "runs only if"',
+      /prism-cli enable codewatch --repos/.test(H.dialog) && /Installed in \d+ repos?; 0 skipped; 0 failed/.test(H.drawer) && /runs only if the hooks at .*managed-hooks call the repo's hooks/.test(H.afterText), H.dialog.slice(0, 200) + ' | ' + H.drawer.slice(-300) + ' | ' + H.afterText.slice(0, 300));
+    add('HP5', 'the same banner over --serve-stdio (the shared UI the editor and Kiro Crew hosts load)', H.stdioBanner.includes(H.managedDir), H.stdioBanner);
+    add('HP6', 'global hooks reset: the banner says they are no longer active and core.hooksPath is unset; repos are warnings',
+      /The global codewatch hooks are no longer active: core\.hooksPath is now unset/.test(H.inactiveBanner) && /Repos where codewatch is not running/.test(H.inactiveText) && H.inactiveLayout360 && H.inactiveLayout360.scrollWidth <= H.inactiveLayout360.width, H.inactiveBanner + ' | ' + H.inactiveText.slice(0, 300));
   }
   if (S.fixes) {
     const F = S.fixes;
