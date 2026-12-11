@@ -3043,7 +3043,7 @@ function verdicts(R) {
     const V = S.v1218, N = V.spend.notInstalled || {};
     const views = ['1280-light', '1280-dark', '390-light', '390-dark'].map((k) => [k, N[k] || {}]);
     const SENT = /Once codeburn is set up, this card shows your monthly AI spend from codeburn: a heatmap of daily spend, and the spend by model, project and activity\./;
-    const badView = views.filter(([, s]) => !(s.card && SENT.test(s.text) && s.buttons.includes('Set up codeburn') && s.cmdCount === 1 && !s.inStrip && s.scroll <= 1 && s.order.indexOf('spend') === s.order.indexOf('codewatch') + 1));
+    const badView = views.filter(([, s]) => !(s.card && SENT.test(s.text) && s.buttons.includes('Set up codeburn') && s.cmdCount === 1 && !s.inStrip && s.scroll <= 1 && s.order.indexOf('codewatch') === s.order.indexOf('spend') + 1));
     add('SP1', 'codeburn missing: the Spend card stays in place with what it will show, Set up codeburn and the command once (not in the strip), at 1280 and 390 px, light and dark',
       !badView.length, badView.map(([k, s]) => `${k}: ${JSON.stringify({ card: s.card, b: s.buttons, n: s.cmdCount, strip: s.inStrip, scroll: s.scroll, order: s.order, t: (s.text || '').slice(0, 160) })}`).join('; '));
     const low = views.flatMap(([k, s]) => (s.lowContrast || []).map((x) => `${k}: ${x}`));

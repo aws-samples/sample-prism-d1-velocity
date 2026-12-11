@@ -606,10 +606,10 @@ async function getJson(path) {
   return r.json;
 }
 
-/** The dashboard view: cards, then each section with data; empty ones become "Get more from PRISM" items. */
+/** The dashboard view: cards, Spend, Codewatch, then each other section with data; empty ones become "Get more from PRISM" items. */
 function renderMain(main, data) {
   MORE = [];
-  const parts = [summaryCards(data.summary, data.needsYou), codewatchPanel(data), spendPanel(data.usage), (data.security_runs || []).length ? securityRunsCard() : securityPanel(data.security), awsPanel(data.aws)];
+  const parts = [summaryCards(data.summary, data.needsYou), spendPanel(data.usage), codewatchPanel(data), (data.security_runs || []).length ? securityRunsCard() : securityPanel(data.security), awsPanel(data.aws)];
   if (data.scope.error) main.append(el('section', { class: 'card' }, pill('error'), ' ', data.scope.error));
   main.append(...parts.filter(Boolean));
   if (MORE.length) main.append(el('div', { class: 'more', id: 'more' }, el('b', {}, 'Get more from PRISM'), ...MORE));
