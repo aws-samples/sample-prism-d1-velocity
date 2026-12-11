@@ -140,6 +140,8 @@ const SCRIPT = `
 /** Set in a static snapshot (dashboard --snapshot): the embedded data. Nothing is fetched and nothing runs. */
 const SNAPSHOT = (() => { const n = document.getElementById('prism-snapshot'); try { return n ? JSON.parse(n.textContent) : null; } catch (e) { return null; } })();
 const SVG = 'http://www.w3.org/2000/svg';
+/** needs-you.ts needsCount: one per item, a grouped repo item one per repo. */
+const needsCount = (xs) => xs.reduce((n, x) => n + (x.count || 1), 0);
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) { if (v !== null && v !== undefined) n.setAttribute(k, String(v)); }
@@ -246,8 +248,8 @@ function summaryCards(sum, needs) {
   box.append(spendCard('Spend this month', 'sum:month', sp && sp.month, 'codeburn, this calendar month'));
   const items = needs || [];
   box.append(scard('Settings warnings',
-    track('sum:warnings', items.length, el('div', { class: 'v' + (items.length ? ' s-warn' : '') }, String(items.length))),
-    detail(items.length ? txt(items[0].text) + ' ' : 'Nothing needs attention. ', el('a', { href: '#settings' }, 'Open Settings →'))));
+    track('sum:warnings', needsCount(items), el('div', { class: 'v' + (items.length ? ' s-warn' : '') }, String(needsCount(items)))),
+    detail(items.length ? txt(items[0].text) + ' ' : 'Nothing needs attention. ', el('a', { href: items.length && items[0].tab !== 'security' ? '#settings/' + items[0].tab : '#settings' }, 'Open Settings →'))));
   return box;
 }
 
@@ -309,7 +311,8 @@ function codewatchRow(r, cur) {
   const tr = el('tr', { class: 'click' });
   const spark = severityBars(r.trend || [], 140, 30, 12, 'findings per pre-push review, oldest first');
   tr.append(
-    el('td', { class: 'repo-cell' }, repo, r.current ? el('span', { class: 'tag' }, 'this repo') : null, el('small', { title: r.path }, tildePath(r.path))),
+    el('td', { class: 'repo-cell' }, repo, r.current ? el('span', { class: 'tag' }, 'this repo') : null, el('small', { title: r.path }, tildePath(r.path)),
+      r.managedNote ? el('small', { class: 'fix', 'data-cw-managed': '' }, txt(r.managedNote)) : null),
     track('cw:f:' + r.path, r.high + '/' + r.medium + '/' + r.low, el('td', {}, el('span', { class: 'pills' }, ...(r.lastRunAt ? countPills(r.high, r.medium, r.low) : [sevPill('zero', 'no reviews')])))),
     el('td', {}, (r.trend || []).length ? spark : el('span', { class: 'fix' }, '-')),
     track('cw:last:' + r.path, r.lastRunAt, el('td', { class: 'hide-sm' }, r.lastRunAt ? (r.lastReviewId ? reportLink(r.lastReviewId, ago(r.lastRunAt)) : ago(r.lastRunAt)) : 'never')),

@@ -70,7 +70,7 @@ const card = (page: Awaited<ReturnType<typeof runPage>>) => page.dom.byId.main.b
 
 // ---------------------------------------------------------------- one list
 
-test('needs you: repos without codewatch and an old Claude Code plugin are 2 on the card, the badges, Needs you and --json', async () => {
+test('needs you: 3 repos without codewatch (one warning each) and an old Claude Code plugin are 4 on the card, the badges and --json; 2 items in Needs you', async () => {
   const { p } = await build({ repos: 3, plugin: '0.1.0' });
   assert.deepEqual(p.machine.setup.filter((i) => i.status === 'missing' || i.status === 'warn'), [], 'every machine check is ok here');
   assert.deepEqual(p.needsYou.map((i) => [i.tab, i.text]), [
@@ -79,14 +79,14 @@ test('needs you: repos without codewatch and an old Claude Code plugin are 2 on 
   ]);
   assert.deepEqual(p.needsYou[0].fixes, ['prism-cli enable codewatch --global'], 'the global install, suggested at 2+ repos');
   const json = JSON.parse(JSON.stringify(p));
-  assert.deepEqual(json.summary.warnings, { count: 2, first: "3 repos don't have codewatch yet." }, '--json summary.warnings is the same list');
+  assert.deepEqual(json.summary.warnings, { count: 4, first: "3 repos don't have codewatch yet." }, '--json summary.warnings is the same list');
 
   const page = await runPage([p], '#settings', SETUP);
-  assert.equal(card(page).childNodes[1].textContent, '2', 'the Dashboard card');
+  assert.equal(card(page).childNodes[1].textContent, '4', 'the Dashboard card: one warning per repo with nothing installed');
   assert.match(card(page).textContent, /3 repos don't have codewatch yet\. Open Settings →$/, 'and its first item');
-  assert.equal(page.dom.byId['settings-badge'].textContent, '2', 'the Settings tab');
+  assert.equal(page.dom.byId['settings-badge'].textContent, '4', 'the Settings tab');
   assert.equal(page.dom.byId['settings-badge'].hidden, false);
-  assert.deepEqual(['overview', 'machine', 'repos', 'agents', 'sync', 'aws', 'updates'].map((t) => badge(page, t)), [2, 0, 1, 1, 0, 0, 0], 'the section badges');
+  assert.deepEqual(['overview', 'machine', 'repos', 'agents', 'sync', 'aws', 'updates'].map((t) => badge(page, t)), [4, 0, 3, 1, 0, 0, 0], 'the section badges');
   assert.match(page.settingsText(), /Needs you2 items/);
 });
 

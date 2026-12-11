@@ -5,7 +5,7 @@
  */
 import { collectCodewatch, combineSecretScanning, type CodewatchPanel, type SecretScanning } from './codewatch.js';
 import { discoverRepos, repoLabels, type DiscoverOptions } from './repos.js';
-import { codewatchSetup, GLOBAL_FORCE_CMD, type GitRunner, GLOBAL_INSTALL_CMD, machineChecks, SECURITY_RESULT_KINDS, securitySetup, type CheckItem, type CodewatchSetup, type MachineDeps, type SecuritySetup } from './setup.js';
+import { codewatchSetup, GLOBAL_FORCE_CMD, type GitRunner, GLOBAL_INSTALL_CMD, machineChecks, managedNote, SECURITY_RESULT_KINDS, securitySetup, type CheckItem, type CodewatchSetup, type MachineDeps, type SecuritySetup } from './setup.js';
 import { buildSummary, type DashboardSummary } from './summary.js';
 import { needsYou, type NeedsItem } from './needs-you.js';
 import { effectiveMode, type CheckHelp, type SyncMode, type SyncModeSource } from '../utils/sync-mode.js';
@@ -17,11 +17,16 @@ import { ownVersion } from '../commands/_top/version.js';
 import { sep } from 'node:path';
 import { realpathSync } from 'node:fs';
 
-export function tildeHome(p: string, home: string): string {
+export function tildeHome(p: string, home: string, platform: NodeJS.Platform = process.platform): string {
+  // Windows: either slash, and any case (C:\Users\x and c:/users/x are one home).
+  const win = platform === 'win32';
+  const key = (s: string) => (win ? s.replace(/\//g, '\\').toLowerCase() : s);
+  const k = key(p);
   // Both spellings of a symlinked home (/home/x -> /local/home/x): discovered repo paths come back resolved.
   for (const h of new Set([home, realHomeOf(home)])) {
-    if (p === h) return '~';
-    if (p.startsWith(h + sep)) return '~' + p.slice(h.length);
+    const kh = win ? key(h).replace(/\\+$/, '') : h;
+    if (k === kh) return '~';
+    if (k.startsWith(kh + (win ? '\\' : sep))) return '~' + p.slice(kh.length);
   }
   return p;
 }
@@ -85,6 +90,8 @@ export interface SetupRow {
   global: boolean;
   /** Why a warn row is a warning (setup.ts CodewatchSetup.cause). */
   cause?: CodewatchSetup['cause'];
+  /** An ok row installed behind another tool's hooks dir (setup.ts CodewatchSetup.managed). */
+  managed?: CodewatchSetup['managed'];
   /** Security Agent row for this repo. */
   security: SecuritySetup;
   /**
@@ -124,6 +131,8 @@ export interface CodewatchRow {
   gitleaksWarning: boolean;
   /** The last ROW_TREND_RUNS pre-push reviews, oldest first, skipped ones included. */
   trend: TrendPoint[];
+  /** Installed behind another tool's hooks dir: the note to show (setup.ts managedNote). */
+  managedNote?: string;
 }
 
 /** A row's Trend: the newest pre-push reviews (scans are newest first), oldest first. */
@@ -320,6 +329,7 @@ export async function buildPayload(opts: PayloadOptions): Promise<DashboardPaylo
     name: r.name, label: r.label, path: r.path, active: r.active, current: r.current, status: r.setup.status, reviewer: r.setup.reviewer, model: r.setup.model, detail: r.setup.detail, fix: r.setup.fix,
     global: r.setup.global,
     ...(r.setup.cause ? { cause: r.setup.cause } : {}),
+    ...(r.setup.managed ? { managed: r.setup.managed } : {}),
     security: r.security,
     // Bypassed repos (warn), set-up repos and repos with activity stay visible.
     // The machine setup applies to every repo, so it does not keep a quiet repo expanded.
@@ -337,6 +347,7 @@ export async function buildPayload(opts: PayloadOptions): Promise<DashboardPaylo
     unscannedCommits: r.codewatch.secretScanning.unscannedCommits,
     gitleaksWarning: r.codewatch.secretScanning.unscannedCommits > 0,
     trend: rowTrend(r.codewatch.scans),
+    ...(r.setup.managed ? { managedNote: managedNote(r.setup.managed.path) } : {}),
   })));
   const suggestions = [globalSuggestion(g, setupRows.filter((r) => r.status === 'missing' || r.cause === 'managed' || r.cause === 'inactive').length)].filter((x): x is Suggestion => x !== null);
   const version = await versionP;
@@ -344,7 +355,7 @@ export async function buildPayload(opts: PayloadOptions): Promise<DashboardPaylo
     home: opts.machineDeps?.home || opts.home || homedir(), env: opts.machineDeps?.env || process.env, repoRoot, cli: prismCliCommand(ownCliLocation()),
   })))(d.currentRepo);
   const securityRuns = collectSecurityRuns(repos.map((r) => ({ id: r.id, name: r.label, path: r.path })), (p) => entries.get(p) ?? readRepoResultEntries(p, store), new Date(), opts.securityCheck?.lookup);
-  const needs = needsYou({ machine: machineSetup, setup: setupRows, suggestions, agentHooks, version, runs: securityRuns });
+  const needs = needsYou({ machine: machineSetup, setup: setupRows, suggestions, agentHooks, version, runs: securityRuns, hooksBanner: g.state === 'elsewhere' || g.state === 'inactive' });
   return {
     schema: PAYLOAD_SCHEMA,
     generated_at: new Date().toISOString(),

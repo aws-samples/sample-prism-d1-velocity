@@ -192,10 +192,11 @@ test('page: four cards on top, codewatch rows open their repo view, empty sectio
   assert.match(t, /Latest codewatch reviewskippedcw · .* · kiro · no changes against upstream/);
   assert.match(t, /Spend today\$1\.50codeburn, all projects/);
   assert.match(t, /Spend this month\$9\.00codeburn, this calendar month/);
-  assert.match(t, /Settings warnings5codeburn installed: not on PATH.*Open Settings →/, 'the Needs you list: every missing or warn machine item and the repos without codewatch; the optional global hooks (info) do not');
-  assert.deepEqual([p.needsYou.length, p.summary.warnings.count, p.summary.warnings.first], [5, 5, p.needsYou[0].text], '--json summary.warnings is the same list');
+  // 4 machine items + one warning per repo without codewatch (8 repos, one Needs you item).
+  assert.match(t, /Settings warnings12codeburn installed: not on PATH.*Open Settings →/, 'every missing or warn machine item and each repo without codewatch; the optional global hooks (info) do not');
+  assert.deepEqual([p.needsYou.length, p.summary.warnings.count, p.summary.warnings.first], [5, 12, p.needsYou[0].text], '--json summary.warnings counts the same list');
   const link = page.dom.byId.main.byClass('scard')[3].querySelectorAll('a')[0];
-  assert.equal(link.getAttribute('href'), '#settings');
+  assert.equal(link.getAttribute('href'), '#settings/machine', "the first item's section");
   assert.doesNotMatch(t, /other repos: not set up|Setup checklist/, 'the checklist moved to the Settings view');
   assert.match(t, /Codewatch1 repo with codewatch results or hooks · 0 with hooks installed · click a repo for its own page/);
   const cw = p.repos.find((r) => r.label === 'cw')!;

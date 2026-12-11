@@ -4,7 +4,7 @@
  * `--json` and any later status line print the same object.
  */
 import type { CodewatchPanel } from './codewatch.js';
-import type { NeedsItem } from './needs-you.js';
+import { needsCount, type NeedsItem } from './needs-you.js';
 import type { UsagePanel } from './usage.js';
 
 export interface DashboardSummary {
@@ -46,6 +46,6 @@ export function buildSummary(repos: SummaryRepo[], usage: UsagePanel, needs: Nee
   return {
     review,
     spend: { status: usage.status, currency: usage.currency, today: usage.today?.cost ?? null, month: usage.month?.cost ?? null, message: usage.message, updatedAt: usage.updatedAt },
-    warnings: { count: needs.length, first: needs[0]?.text ?? null },
+    warnings: { count: needsCount(needs), first: needs[0]?.text ?? null },
   };
 }

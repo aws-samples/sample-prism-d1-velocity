@@ -19,7 +19,11 @@ import {
   GLOBAL_MARKER, globalHooksDir, globalStatus, installGlobal, isPlainGlobal, parseHooksPaths, readGlobalHooksPath, readHooksPaths, uninstallGlobal,
 } from '../src/codewatch/globalHooks.js';
 import { BACKUP_SUFFIX, HOOK_MARKER, installHooks, repoHooksDir, uninstallHooks } from '../src/codewatch/hooks.js';
-import { codewatchSetup, globalHooksCheck } from '../src/dashboard/setup.js';
+import { codewatchSetup, codewatchSetupFrom, globalHooksCheck } from '../src/dashboard/setup.js';
+import { buildPayload, tildeHome, type DashboardPayload } from '../src/dashboard/payload.js';
+import { buildDashboardApi } from '../src/dashboard/api-core.js';
+import { needsCount } from '../src/dashboard/needs-you.js';
+import { samePath } from '../src/codewatch/result-paths.js';
 
 const tmp = (p: string) => realpathSync(mkdtempSync(join(tmpdir(), `prism-hp-${p}-`)));
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'prism-cli.ts');
@@ -244,11 +248,13 @@ test('status cases a-e from the effective hooks dir and its origin', () => isola
   const c = await st();
   assert.deepEqual([c.status, c.cause, c.detail], ['warn', 'managed', 'git hooks are managed by /opt/managed-hooks; install codewatch per repo']);
   assert.match(c.fix, /prism-cli enable codewatch$/);
-  // (b) and our hooks in the repo's own hooks dir: never claimed to run
+  assert.equal(c.managed, undefined);
+  // (b) and our hooks in the repo's own hooks dir: installed (ok), with the managing dir named, never a warning
   installHooks(repoHooksDir(dir, b.home));
   const bb = await st();
-  assert.deepEqual([bb.status, bb.cause, bb.fix], ['warn', 'installed-managed', '']);
-  assert.equal(bb.detail, "installed in this repo; runs only if the hooks at /opt/managed-hooks call the repo's hooks");
+  assert.deepEqual([bb.status, bb.cause, bb.fix, bb.global], ['ok', undefined, '', false]);
+  assert.deepEqual(bb.managed, { path: '/opt/managed-hooks', origin: b.system });
+  assert.equal(bb.detail, "installed in this repo; runs if the hooks at /opt/managed-hooks call the repo's hooks");
   // no hooksPath: the same repo hooks are ok
   writeFileSync(b.system, '');
   assert.equal((await st()).status, 'ok');
@@ -299,7 +305,8 @@ test('end to end: a managed system hooks dir that calls the repo hooks runs code
   assert.equal(git(remote, b.env, 'rev-parse', 'refs/heads/feature/x'), git(work, b.env, 'rev-parse', 'HEAD'));
 
   const status = await codewatchSetup(work, { global: globalStatus(b.home), home: b.home, pathEnv: '/nonexistent' });
-  assert.match(status.detail, /^installed in this repo; runs only if the hooks at .*managed-hooks call the repo's hooks$/);
+  assert.equal(status.status, 'ok');
+  assert.match(status.detail, /^installed in this repo; runs if the hooks at .*managed-hooks call the repo's hooks$/);
   // The managed hooks stop calling the repo hooks: codewatch no longer runs, and the status still does not claim it does.
   for (const h of ['pre-commit', 'pre-push']) exe(managed, h, `echo "managed ${h} (no chain)" >> '${log}'\nexit 0`);
   writeFileSync(log, '');
@@ -308,6 +315,75 @@ test('end to end: a managed system hooks dir that calls the repo hooks runs code
   git(work, env, 'commit', '-q', '-m', 'g');
   assert.equal(readFileSync(log, 'utf8'), 'managed pre-commit (no chain)\n', 'codewatch did not run');
   const after = await codewatchSetup(work, { global: globalStatus(b.home), home: b.home, pathEnv: '/nonexistent' });
-  assert.deepEqual([after.status, after.cause], ['warn', 'installed-managed']);
-  assert.match(after.detail, /runs only if the hooks at .*managed-hooks call the repo's hooks/);
+  assert.deepEqual([after.status, after.cause], ['ok', undefined], 'still installed: whether the managed hooks chain is not ours to tell');
+  assert.match(after.detail, /runs if the hooks at .*managed-hooks call the repo's hooks/);
+}));
+
+// ------------------------------------------------------------------ the dashboard: counts and lists (1.21.22)
+
+test('dashboard: a per-repo install behind a managed dir counts as having codewatch (count, front list, note); a repo with nothing installed is a warning', () => isolated(async (b) => {
+  const inst = repo(b, 'installed');
+  repo(b, 'bare');
+  setSystem(b, '/opt/managed-hooks');
+  installHooks(repoHooksDir(inst, b.home));
+  const p = await buildPayload({
+    cwd: tmp('nowhere'), root: join(b.home, 'work'), home: b.home, pathEnv: '/nonexistent',
+    exporter: async () => ({ schema: 'codeburn.export.v2', currency: { code: 'USD' }, summary: [], periods: [], projects: [] }),
+    machineDeps: { home: b.home, env: {}, scheduleExists: () => false, schedulerName: () => 'crontab', systemdAvailable: () => false, kirocrewApp: () => null },
+    agentHooks: () => ({ rows: [], plugin: { active: false, version: null, outdated: false } }),
+  });
+  assert.deepEqual(p.overview.counts, { repos: 2, codewatch: 1 }, 'the footer: 2 repos, 1 with codewatch hooks installed');
+  assert.deepEqual(p.overview.codewatch.map((r) => [r.name, r.managedNote]), [['installed', "runs if the hooks at /opt/managed-hooks call the repo's hooks"]]);
+  const row = (n: string) => p.overview.setup.find((r) => r.name === n)!;
+  assert.deepEqual([row('installed').status, row('installed').managed?.path], ['ok', '/opt/managed-hooks']);
+  assert.deepEqual([row('bare').status, row('bare').cause], ['warn', 'managed']);
+  const repos = p.needsYou.filter((x) => x.tab === 'repos');
+  assert.equal(needsCount(repos), 2, 'the bare repo + 1 for the machine banner');
+  assert.ok(!repos.some((x) => /installed/.test(x.text) && !/managed by/.test(x.text)), 'the per-repo install is not a warning');
+}));
+
+// ------------------------------------------------------------------ Windows-style paths
+
+test('Windows paths: samePath ignores slash direction and case; tildeHome shortens either spelling', () => {
+  assert.ok(samePath('C:\\Program Files\\Tool\\hooks', 'c:/program files/tool/hooks/', 'win32'));
+  assert.ok(samePath('C:/Users/dev/.prism/hooks', 'c:\\users\\DEV\\.prism\\hooks', 'win32'));
+  assert.ok(!samePath('C:\\Program Files\\Tool\\hooks', 'D:\\Program Files\\Tool\\hooks', 'win32'));
+  assert.ok(!samePath('/a/B', '/a/b', 'linux'), 'case matters off Windows');
+  assert.equal(tildeHome('C:\\Users\\dev\\src\\bplog', 'C:\\Users\\dev', 'win32'), '~\\src\\bplog');
+  assert.equal(tildeHome('c:/users/dev/src/bplog', 'C:\\Users\\dev\\', 'win32'), '~/src/bplog');
+  assert.equal(tildeHome('C:\\Users\\dev', 'c:/Users/dev', 'win32'), '~');
+  assert.equal(tildeHome('C:\\Users\\devx\\a', 'C:\\Users\\dev', 'win32'), 'C:\\Users\\devx\\a', 'a longer name is not under home');
+});
+
+test('Windows paths: a system hooksPath like C:\\Program Files\\...\\hooks: installed per repo is ok with the path shown as set; nothing installed is the managed warning', () => {
+  const winHooks = 'C:\\Program Files\\Tool\\hooks';
+  const g = { state: 'elsewhere' as const, hooksPath: winHooks, dir: null, origin: 'C:/Program Files/Git/etc/gitconfig', scope: 'system', forcible: false };
+  const repoDir = tmp('winrepo');
+  const own = join(repoDir, '.git', 'hooks');
+  mkdirSync(own, { recursive: true });
+  const facts = {
+    hooksDir: winHooks, reviewer: null, reviewModels: { kiro: null, claude: null }, optedOut: false, localHooksPath: null,
+    hooksPath: { value: winHooks, scope: 'system', origin: g.origin }, repoHooksDir: own,
+  };
+  const c = codewatchSetupFrom(repoDir, facts, g as never, '/nonexistent', tmp('winhome'));
+  assert.deepEqual([c.status, c.cause, c.managedBy], ['warn', 'managed', winHooks]);
+  installHooks(own);
+  const ok = codewatchSetupFrom(repoDir, facts, g as never, '/nonexistent', tmp('winhome'));
+  assert.deepEqual([ok.status, ok.managed], ['ok', { path: winHooks, origin: 'C:/Program Files/Git/etc/gitconfig' }]);
+  assert.equal(ok.detail, `installed in this repo; runs if the hooks at ${winHooks} call the repo's hooks`);
+});
+
+test('dashboard cache: an install shows after Re-check status (/api/recheck), not 30 s later', () => isolated(async (b) => {
+  const dir = repo(b, 'cached');
+  const usageCache = { current: () => null, get: async () => ({ usage: null, cacheHit: true }), historyRun: () => null };
+  const updates = { due: () => false, current: () => ({ installed: '0.0.0', latest: null, publishedAt: null, update: false, checkedAt: null }), get: async () => updates.current() };
+  const api = buildDashboardApi({ cwd: dir, root: join(b.home, 'work'), usageCache: usageCache as never, updates: updates as never });
+  try {
+    const status = (p: unknown) => (p as DashboardPayload).repos.find((r) => r.path === dir)!.setup.status;
+    assert.equal(status(await api.getApi['/api/data'](new URL('http://x/api/data'))), 'missing');
+    installHooks(repoHooksDir(dir, b.home));
+    assert.equal(status(await api.getApi['/api/data'](new URL('http://x/api/data'))), 'missing', 'the cached payload (30 s)');
+    assert.equal(status(await api.getApi['/api/recheck'](new URL('http://x/api/recheck'))), 'ok', 'Re-check status rebuilds now');
+    assert.equal(status(await api.getApi['/api/data'](new URL('http://x/api/data'))), 'ok', 'and the next load reads the new build');
+  } finally { api.shutdown(); }
 }));

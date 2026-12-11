@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, win32 } from 'node:path';
 
 export const RESULTS_ROOT_DIR = '.prism/results';
 export const REPO_RESULTS_SUBDIR = 'repos';
@@ -53,10 +53,14 @@ function canonical(p: string): string {
   try { return realpathSync(p); } catch { return resolve(p); }
 }
 
-/** Path equality across symlinks and, on Windows, drive-letter case. */
-export function samePath(a: string, b: string): boolean {
-  const x = canonical(a), y = canonical(b);
-  return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+/**
+ * Path equality across symlinks and, on Windows, case and either slash
+ * (C:/x and c:\x are one path). `platform` is for tests of Windows values.
+ */
+export function samePath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== 'win32') return canonical(a) === canonical(b);
+  const w = (p: string) => win32.resolve(process.platform === 'win32' ? canonical(p) : p).toLowerCase();
+  return w(a) === w(b);
 }
 
 /** A remote without credentials, scheme or `.git`, for a stable cross-clone key. */

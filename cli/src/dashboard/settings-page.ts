@@ -109,9 +109,10 @@ function repoRowCells(r) {
   const ids = SETUP.repoIds || {}, cp = SETUP.copy || {};
   const cw = el('div', {}, pill(CW_PILL[r.status] || 'missing', r.status === 'opted-out' ? 'opted out' : r.status + (r.status === 'ok' && r.global ? ' (global)' : '')), ' ',
     el('span', { class: 'fix' }, r.status === 'ok' ? 'reviewer ' + txt(r.reviewer || 'none') + (r.reviewer && r.model ? ', model ' + txt(r.model) : '') : txt(r.detail)));
+  // Installed, but another tool's hooks dir decides whether it runs: say so under the reviewer.
+  if (r.status === 'ok' && r.managed) cw.append(el('div', { class: 'fix', 'data-cw-managed': '' }, txt(r.detail)));
   // The reviewer and model are changed on the repo page (one place); link there.
   if (ids[r.path]) cw.append(el('div', {}, el('a', { href: '#repo/' + ids[r.path], class: 'rlink', 'data-cw-link': '' }, 'Change reviewer or model →')));
-  // No button where installing again changes nothing (installed, but another tool's hooks dir decides whether it runs).
   if ((r.status === 'missing' || r.status === 'warn') && r.fix && ids[r.path]) cw.append(el('div', { class: 'srow-ctl' }, runButton('codewatch-repo', { repo: ids[r.path], where: r.path, label: 'Enable codewatch' })));
   const sec = r.security || { status: 'missing' };
   const sc = el('div', {}, pill(sec.status === 'missing' ? 'missing' : 'ok', sec.status === 'in-use' ? 'in use' : sec.source === 'machine' ? 'machine setup' : sec.source === 'repo' ? 'repo override' : sec.status));
@@ -230,9 +231,16 @@ function hooksBanner(data) {
   const head = g.state === 'inactive'
     ? el('strong', {}, 'The global codewatch hooks are no longer active: core.hooksPath is now ', g.hooksPath ? el('code', {}, txt(g.hooksPath)) : 'unset', '.')
     : el('strong', {}, 'Git hooks on this machine are managed by ', el('code', {}, txt(g.hooksPath)), '.');
+  const rows = data.overview.setup || [];
+  const perRepo = rows.filter((r) => r.status === 'ok' && !r.global).length;
+  const left = rows.filter((r) => (r.status === 'missing' || r.status === 'warn') && r.fix).length;
+  const how = "it goes into each repo's own .git/hooks, a hook already there keeps running first, and core.hooksPath is not changed.";
+  const say = !perRepo ? 'Install codewatch per repo: ' + how
+    : perRepo + ' repo' + (perRepo === 1 ? ' has' : 's have') + ' codewatch installed per repo.'
+      + (left ? ' Install it in the other ' + left + ' the same way: ' + how : '');
   return el('div', { class: 'callout warn', role: 'note', 'data-hooks-banner': g.state }, head,
     g.origin ? el('div', { class: 'fix' }, 'Set in ', el('code', { class: 'path' }, txt(g.origin)), ' (' + txt(g.scope) + ' config).') : null,
-    el('div', {}, (g.state === 'elsewhere' ? 'Codewatch will not override it. ' : '') + "Install codewatch per repo: it goes into each repo's own .git/hooks, a hook already there keeps running first, and core.hooksPath is not changed."),
+    el('div', {}, (g.state === 'elsewhere' ? 'Codewatch will not override it. ' : '') + say),
     el('div', { class: 'srow-ctl' }, installAllButton(data), el('a', { href: '#settings/repos', class: 'rlink' }, 'See the repos →')));
 }
 
@@ -267,11 +275,13 @@ function reposPane(data) {
   const perRepo = (g.state === 'elsewhere' && !g.forcible) || g.state === 'inactive';
   const warnSec = warn.length ? section('Repos where codewatch is not running', warn.length + ' repo' + (warn.length === 1 ? '' : 's'),
     el('div', { class: 'srow-ctl', 'data-cw-warn': '' }, installAllButton(data)), table(head, warn.map(repoRowCells))) : null;
-  if (!off.length) return [cwDefault, withCw, warnSec];
+  // The machine-level hooks warning belongs to Repos only, above the repo lists.
+  const banner = hooksBanner(data);
+  if (!off.length) return [cwDefault, banner, withCw, warnSec];
   const sg = (data.suggestions || []).find((x) => x.id === 'codewatch-global');
   const all = g.state === 'elsewhere' && g.forcible ? copyOnly('prism-cli enable codewatch --global --force', 'replaces the hooks path in your global git config')
     : perRepo ? (warnSec ? null : installAllButton(data)) : runButton('codewatch-global', { label: 'Enable for every repo' });
-  return [cwDefault, withCw, warnSec, section('Repos without codewatch', off.length + ' repo' + (off.length === 1 ? '' : 's'),
+  return [cwDefault, banner, withCw, warnSec, section('Repos without codewatch', off.length + ' repo' + (off.length === 1 ? '' : 's'),
     sg ? suggestionCallout(sg) : null, all ? el('div', { class: 'srow-ctl' }, all) : null,
     el('details', { class: 'missing-group', 'data-key': 'settings:repos-off' }, el('summary', {}, 'Show the ' + off.length + ' repo' + (off.length === 1 ? '' : 's')), table(head, off.map(repoRowCells))))];
 }
@@ -357,7 +367,7 @@ async function renderSetup(data) {
   const openState = new Map([...root.querySelectorAll('details[data-key]')].map((d) => [d.getAttribute('data-key'), d.open]));
   const items = needsYou(data);
   // The Settings badge counts the Settings tabs' items; a pentest left up (tab security) is the Security Agent badge's.
-  const own = items.filter((x) => x.tab !== 'security').length;
+  const own = needsCount(items.filter((x) => x.tab !== 'security'));
   const badge = document.getElementById('settings-badge');
   if (badge) { badge.textContent = own ? String(own) : ''; if (own) badge.removeAttribute('hidden'); else badge.setAttribute('hidden', ''); }
   root.replaceChildren();
@@ -367,14 +377,14 @@ async function renderSetup(data) {
   const nav = el('nav', { class: 'stabs', role: 'tablist', 'aria-label': 'Settings sections' });
   const box = el('div', { class: 'spanes' });
   for (const [id, label] of SETTINGS_TABS) {
-    const n = id === 'overview' ? items.length : items.filter((x) => x.tab === id).length;
+    const n = id === 'overview' ? needsCount(items) : needsCount(items.filter((x) => x.tab === id));
     nav.append(el('a', { href: '#settings/' + id, role: 'tab', 'data-tab': id, id: 'tab-' + id, 'aria-controls': 'pane-' + id }, label, countBadge(n)));
     box.append(el('div', { role: 'tabpanel', 'data-pane': id, id: 'pane-' + id, 'aria-labelledby': 'tab-' + id }, ...panes[id].filter(Boolean)));
   }
   const checkAll = el('button', { type: 'button', disabled: SNAPSHOT ? '' : null, title: 'Re-run every local check' }, 'Check now');
   checkAll.addEventListener('click', async () => { checkAll.disabled = true; try { await api('/api/recheck'); } catch (e) { /* load() reports */ } await load(); });
   nav.append(el('div', { class: 'stabs-ctl' }, checkAll));
-  root.append(el('h2', { class: 'sr-only' }, 'Settings'), hooksBanner(data) || '', el('div', { class: 'setup-layout' }, nav, box));
+  root.append(el('h2', { class: 'sr-only' }, 'Settings'), el('div', { class: 'setup-layout' }, nav, box));
   selectTab(settingsRoute() || 'overview');
   for (const d of root.querySelectorAll('details[data-key]')) { const k = d.getAttribute('data-key'); if (openState.has(k)) d.open = openState.get(k); }
 }
