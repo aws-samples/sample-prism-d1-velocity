@@ -70,9 +70,10 @@ install and on every App Store update, with a 300 s limit; a local-folder instal
    `npm install -g @prism-d1/cli@^1.21.3`: the newest 1.x release, so later fixes come along but a
    new major version does not. It installs into the global folder of the `npm` on the gateway's
    PATH (for nvm, that Node version's folder). It never uses sudo.
-3. If Node.js is too old, or npm fails (no write access to its global folder, no network), the
-   install stops with that reason and the command to run by hand:
-   `npm install -g @prism-d1/cli@^1.21.3`. Run it, then install the app again.
+3. If Node.js is missing or too old, or npm fails (no write access to its global folder, no
+   network, a timeout), it prints that reason and the command to run by hand,
+   `npm install -g @prism-d1/cli@^1.21.3`, and the app install still succeeds: the app works
+   without prism-cli, and the PRISM page shows the same command until prism-cli is installed.
 
 Before those steps it installs or updates the [steering note](#the-steering-note), with the same
 rules as `prism-cli enable kirocrew`. If it cannot write the note, it says so and the install goes on.
@@ -83,7 +84,7 @@ Uninstalling the app leaves prism-cli installed.
 
 ### Install with prism-cli
 
-prism-cli bundles this app (this version, 0.4.4, ships with prism-cli 1.21.18; 1.21.17 bundles 0.4.3, 1.21.14 to 1.21.16 bundle 0.4.2, 1.21.11 to 1.21.13 bundle 0.4.1, 1.21.4 to 1.21.10 bundle 0.4.0, 1.21.3 bundles 0.3.2, 1.21.2 bundles 0.3.1, 1.21.1 bundles 0.3.0 and 1.21.0 bundles 0.2.5):
+prism-cli bundles this app (this version, 0.4.5, ships with prism-cli 1.21.24; 1.21.18 to 1.21.23 bundle 0.4.4, 1.21.17 bundles 0.4.3, 1.21.14 to 1.21.16 bundle 0.4.2, 1.21.11 to 1.21.13 bundle 0.4.1, 1.21.4 to 1.21.10 bundle 0.4.0, 1.21.3 bundles 0.3.2, 1.21.2 bundles 0.3.1, 1.21.1 bundles 0.3.0 and 1.21.0 bundles 0.2.5):
 
 ```bash
 npm install -g @prism-d1/cli@latest && prism-cli enable kirocrew

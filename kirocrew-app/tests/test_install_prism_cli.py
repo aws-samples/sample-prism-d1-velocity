@@ -6,6 +6,7 @@ Each case runs the script in a throwaway HOME with only two folders on PATH: the
 AWS_EC2_METADATA_DISABLED=true, so nothing here can reach AWS or the network. The fake npm logs
 its argv and, for `install -g`, writes a prism-cli of $FAKE_NPM_INSTALLS into its own folder.
 """
+import io
 import os
 import shutil
 import stat
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent
@@ -104,41 +106,68 @@ class InstallTest(unittest.TestCase):
         self.assertIn(f"installed prism-cli {MIN}", p.stdout)
         self.assertTrue((self.bin / "prism-cli").exists())
 
-    def test_node_too_old_fails_with_the_command(self):
+    def test_node_too_old_prints_the_command_and_succeeds(self):
         self.node("v20.18.0")
         p = self.run_script()
-        self.assertEqual(p.returncode, 1)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("the app installs anyway", p.stdout)
         self.assertIn("node 20.18.0 is too old", p.stdout)
         self.assertIn(f"npm install -g @prism-d1/cli@^{MIN}", p.stdout)
         self.assertEqual(self.npm_calls(), "")
 
-    def test_npm_failure_fails_with_the_hand_run_command(self):
+    def test_npm_failure_prints_the_hand_run_command_and_succeeds(self):
         self.prism_cli("1.20.0")
         p = self.run_script(FAKE_NPM_FAIL="1")
-        self.assertEqual(p.returncode, 1)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("permissions", p.stdout)
         self.assertIn(f"\n  npm install -g @prism-d1/cli@^{MIN}", p.stdout)
         self.assertNotIn("sudo npm", p.stdout)
         self.assertEqual(os.listdir(self.home / "fakebin").count("prism-cli"), 1, "the old prism-cli is left in place")
 
-    def test_npm_that_cannot_run_fails_with_the_hand_run_command(self):
+    def test_npm_that_cannot_run_prints_the_hand_run_command_and_succeeds(self):
         # An npm without the exec bit: a message and the command, not a traceback.
         (self.bin / "npm").chmod(0o644)
         p = self.run_script()
-        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("npm install failed (exit 126)", p.stdout)
         self.assertIn("cannot run it", p.stdout)
         self.assertIn(f"\n  npm install -g @prism-d1/cli@^{MIN}", p.stdout)
         self.assertNotIn("Traceback", p.stderr)
         self.assertEqual(self.npm_calls(), "")
 
-    def test_node_that_cannot_run_fails_with_the_hand_run_command(self):
+    def test_node_that_cannot_run_prints_the_hand_run_command_and_succeeds(self):
         (self.bin / "node").chmod(0o644)
         p = self.run_script()
-        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("node: cannot run it", p.stdout)
         self.assertNotIn("Traceback", p.stderr)
         self.assertEqual(self.npm_calls(), "")
+
+    def test_node_missing_prints_the_command_and_succeeds(self):
+        (self.bin / "node").unlink()
+        p = self.run_script()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("node was not found on PATH", p.stdout)
+        self.assertIn(f"\n  npm install -g @prism-d1/cli@^{MIN}", p.stdout)
+        self.assertEqual(self.npm_calls(), "")
+
+    def test_npm_timeout_prints_the_command_and_succeeds(self):
+        sys.path.insert(0, str(APP / "scripts"))
+        import install_prism_cli as ip  # noqa: E402
+        real = ip.NPM_TIMEOUT_S
+        write_exe(self.bin / "npm", "#!/bin/sh\nexec sleep 5\n")
+        os.symlink(shutil.which("sleep"), self.sys / "sleep")
+        ip.NPM_TIMEOUT_S = 1
+        try:
+            env = {"HOME": str(self.home), "PATH": f"{self.bin}:{self.sys}", **{k: "" for k in AWS_VARS}}
+            # resolve_cli reads HOME from os.environ too: keep it on the throwaway HOME.
+            with unittest.mock.patch.dict(os.environ, {"HOME": env["HOME"]}), \
+                    unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(ip.main(env), 0)
+        finally:
+            ip.NPM_TIMEOUT_S = real
+        self.assertIn("did not finish in 1 s", out.getvalue())
+        self.assertIn(f"\n  npm install -g @prism-d1/cli@^{MIN}", out.getvalue())
 
     def test_no_aws_call(self):
         self.run_script()
