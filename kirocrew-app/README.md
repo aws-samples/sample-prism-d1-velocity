@@ -29,9 +29,9 @@ Kiro Crew. It adds:
 
 - Kiro Crew 0.12.1 or later (`minKiroCrewVersion`; script crons in an app manifest and
   `"timezone": "local"` were checked against 0.12.1). Linux or macOS.
-- `python3`, `node` (22 or later) and `npm` on the gateway's PATH. The scripts use only the Python
-  standard library; `node` and `npm` are for prism-cli. Kiro Crew refuses the install, and says
-  which command is missing, when one of the three is not found.
+- `python3` on the gateway's PATH (`dependencies.commands`); the scripts use only the Python
+  standard library. `node` (22 or later) and `npm` are `optionalCommands`: they only install and
+  run prism-cli, so the app installs without them and the PRISM page shows the npm command.
 - [prism-cli](https://www.npmjs.com/package/@prism-d1/cli) 1.21.3 or later. An App Store install
   sets it up (see [What the install does](#what-the-install-does)); otherwise run
   `npm install -g @prism-d1/cli@^1.21.3`. The page draws `prism-cli dashboard --serve-stdio` and
@@ -84,7 +84,7 @@ Uninstalling the app leaves prism-cli installed.
 
 ### Install with prism-cli
 
-prism-cli bundles this app (this version, 0.4.5, ships with prism-cli 1.21.24; 1.21.18 to 1.21.23 bundle 0.4.4, 1.21.17 bundles 0.4.3, 1.21.14 to 1.21.16 bundle 0.4.2, 1.21.11 to 1.21.13 bundle 0.4.1, 1.21.4 to 1.21.10 bundle 0.4.0, 1.21.3 bundles 0.3.2, 1.21.2 bundles 0.3.1, 1.21.1 bundles 0.3.0 and 1.21.0 bundles 0.2.5):
+prism-cli bundles this app (this version, 0.4.6, ships with prism-cli 1.21.25; 1.21.24 bundles 0.4.5, 1.21.18 to 1.21.23 bundle 0.4.4, 1.21.17 bundles 0.4.3, 1.21.14 to 1.21.16 bundle 0.4.2, 1.21.11 to 1.21.13 bundle 0.4.1, 1.21.4 to 1.21.10 bundle 0.4.0, 1.21.3 bundles 0.3.2, 1.21.2 bundles 0.3.1, 1.21.1 bundles 0.3.0 and 1.21.0 bundles 0.2.5):
 
 ```bash
 npm install -g @prism-d1/cli@latest && prism-cli enable kirocrew
