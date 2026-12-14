@@ -9,7 +9,11 @@ environment, on a registry install and on every registry update (a local-folder 
   2. Otherwise checks that `node` on PATH is NODE_MIN or later (prism-cli's engines field).
   3. Runs `npm install -g @prism-d1/cli@^MIN_CLI_VERSION`: the newest release of the same major,
      so a later 1.x fix comes along but a 2.x, which may change what the app talks to, does not.
-Never sudo. On a failure it exits 1 with the command to run by hand. It never removes prism-cli.
+Never sudo, and it never removes prism-cli. When prism-cli cannot be installed (node missing, not runnable
+or older than NODE_MIN, npm failing, EACCES/EPERM or a timeout included) it prints the reason and the
+command to run by hand and still exits 0: the app works without prism-cli (the PRISM page shows that
+command), so a missing prism-cli must not fail the App Store install. An unexpected error (a bug in this
+script) still fails it with a traceback.
 
 Before that it installs the steering note steering/prism-codewatch.md as ~/.kiro/steering/prism-codewatch.md
 (install_steering), with the rules of `prism-cli enable kirocrew`: written when missing, replaced only when
@@ -65,9 +69,11 @@ def cli_version(cli: str, env: Mapping[str, str]) -> Optional[Tuple[int, int, in
     return version_tuple(out.strip().splitlines()[-1].strip()) if code == 0 and out.strip() else None
 
 
-def fail(why: str) -> int:
-    say(f"{why}\nprism app: install prism-cli {MIN_TEXT} or later by hand (no sudo), then install the app again:\n  {HAND_CMD}")
-    return 1
+def skip(why: str) -> int:
+    """prism-cli could not be installed: says why and how, and lets the app install go on (exit 0)."""
+    say(f"{why}\nprism app: prism-cli was not installed; the app installs anyway and its PRISM page shows this command. "
+        f"Install prism-cli {MIN_TEXT} or later by hand (no sudo):\n  {HAND_CMD}")
+    return 0
 
 
 def install_steering(env: Mapping[str, str], src: Path = STEERING_SRC) -> str:
@@ -123,17 +129,17 @@ def main(env: Mapping[str, str] = os.environ) -> int:
     node = version_tuple(out.strip().lstrip("v")) if code == 0 else None
     if not node:
         if code == 126:
-            return fail(f"{out.strip()} (prism-cli needs Node.js 22 or later)")
-        return fail("node was not found on PATH (prism-cli needs Node.js 22 or later)")
+            return skip(f"{out.strip()} (prism-cli needs Node.js 22 or later)")
+        return skip("node was not found on PATH (prism-cli needs Node.js 22 or later)")
     if node < NODE_MIN:
-        return fail(f"node {'.'.join(map(str, node))} is too old: prism-cli needs Node.js 22 or later; update Node.js first")
+        return skip(f"node {'.'.join(map(str, node))} is too old: prism-cli needs Node.js 22 or later; update Node.js first")
 
     say(f"running: {HAND_CMD}")
     code, out = run(["npm", "install", "-g", "--no-fund", "--no-audit", SPEC], env, NPM_TIMEOUT_S)
     if code != 0:
         tail = "\n".join(out.strip().splitlines()[-5:])
         why = "npm could not write to its global folder (permissions)" if "EACCES" in out or "EPERM" in out else f"npm install failed (exit {code})"
-        return fail(f"{why}:\n{tail}" if tail else why)
+        return skip(f"{why}:\n{tail}" if tail else why)
 
     cli, _ = resolve_cli(None, env)
     have = cli_version(cli, env) if cli else None

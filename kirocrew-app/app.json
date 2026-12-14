@@ -1,8 +1,8 @@
 {
   "name": "prism",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "displayName": "PRISM",
-  "description": "The PRISM dashboard inside Kiro Crew (the same pages and actions as prism-cli dashboard), codewatch findings, AI spend and setup status for Kiro Crew agents, and a daily digest that speaks only when something changed. Needs prism-cli 1.21.3 or later, which the App Store install sets up with npm.",
+  "description": "The PRISM dashboard inside Kiro Crew, with codewatch findings, AI spend and setup status for agents, and a daily digest that speaks only when something changed. Needs prism-cli 1.21.3 or later, which the App Store install sets up with npm when Node.js 22 or later is present.",
   "author": "aws-samples",
   "license": "MIT",
   "minKiroCrewVersion": "0.12.1",
@@ -28,7 +28,7 @@
     "When you want a heads-up without watching a page, let prism-daily-digest run at 09:00 and tell you only about new high findings, a setup regression, or spend over your threshold"
   ],
   "configuration": [
-    "Install from the App Store: the install checks for prism-cli 1.21.3 or later and, if it is missing or older, runs npm install -g @prism-d1/cli@^1.21.3 (Node.js 22 or later, no sudo). Or: npm install -g @prism-d1/cli@latest && prism-cli enable kirocrew",
+    "Install from the App Store: the install checks for prism-cli 1.21.3 or later and, if it is missing or older, runs npm install -g @prism-d1/cli@^1.21.3 (Node.js 22 or later, no sudo); when it cannot, the install still succeeds and prints that command to run by hand. Or: npm install -g @prism-d1/cli@latest && prism-cli enable kirocrew",
     "Trust the app when you enable it; Kiro Crew registers nothing from a third-party app until you do",
     "Optional: set spendThreshold and cliPath in the app's data/config.json (see the README)",
     "Optional: AI spend on the page and in the digest comes from codeburn; set it up from the page (Settings, prism-cli enable codeburn), which asks first"
