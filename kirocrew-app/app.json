@@ -77,8 +77,8 @@
     "network": false
   },
   "dependencies": {
-    "commands": ["python3", "node", "npm"],
-    "optionalCommands": ["prism-cli"]
+    "commands": ["python3"],
+    "optionalCommands": ["node", "npm", "prism-cli"]
   },
   "platform": {
     "os": ["macos", "linux"]

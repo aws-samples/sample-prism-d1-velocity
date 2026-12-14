@@ -29,9 +29,9 @@ Kiro Crew. It adds:
 
 - Kiro Crew 0.12.1 or later (`minKiroCrewVersion`; script crons in an app manifest and
   `"timezone": "local"` were checked against 0.12.1). Linux or macOS.
-- `python3`, `node` (22 or later) and `npm` on the gateway's PATH. The scripts use only the Python
-  standard library; `node` and `npm` are for prism-cli. Kiro Crew refuses the install, and says
-  which command is missing, when one of the three is not found.
+- `python3` on the gateway's PATH (`dependencies.commands`); the scripts use only the Python
+  standard library. `node` (22 or later) and `npm` are `optionalCommands`: they only install and
+  run prism-cli, so the app installs without them and the PRISM page shows the npm command.
 - [prism-cli](https://www.npmjs.com/package/@prism-d1/cli) 1.21.3 or later. An App Store install
   sets it up (see [What the install does](#what-the-install-does)); otherwise run
   `npm install -g @prism-d1/cli@^1.21.3`. The page draws `prism-cli dashboard --serve-stdio` and
