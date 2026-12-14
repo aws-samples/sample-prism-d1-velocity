@@ -31,6 +31,14 @@ class ManifestTest(unittest.TestCase):
         self.assertNotIn(MANIFEST["name"], {"system", "library", "registry", "registries", "blob", "install", "register"})
         self.assertRegex(MANIFEST["version"], r"^\d+\.\d+\.\d+")
 
+    def test_store_summary_is_not_truncated(self):
+        # The store list shows the description's first sentence and cuts it past 200 characters. Same split
+        # and limit as derive_summary/SUMMARY_MAX in kirodotdev/KiroCrewApps tools/publish.py.
+        text = " ".join(MANIFEST["description"].split())
+        match = re.match(r"^(.*?[.!?])(?:\s|$)", text, re.S)
+        first = match.group(1) if match else text
+        self.assertLessEqual(len(first), 200, first)
+
     def test_icon_is_the_prism_mark(self):
         # A 512x512 PNG at iconPath, and not the flat gray placeholder of 0.3.1 and earlier (about 2 KB).
         data = (ROOT / MANIFEST["iconPath"]).read_bytes()
@@ -66,8 +74,10 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(setup["onUpdate"], setup["onInstall"])
         self.assertNotIn("onUninstall", setup)
         self.assertTrue((ROOT / "scripts" / "install_prism_cli.py").is_file())
-        self.assertEqual(MANIFEST["dependencies"]["commands"], ["python3", "node", "npm"])
-        self.assertIn("prism-cli", MANIFEST["dependencies"]["optionalCommands"])
+        # node and npm only serve the prism-cli install, which the app can do without: optional, so a host
+        # without them still installs the app (the PRISM page then shows the npm command).
+        self.assertEqual(MANIFEST["dependencies"]["commands"], ["python3"])
+        self.assertEqual(MANIFEST["dependencies"]["optionalCommands"], ["node", "npm", "prism-cli"])
         code = (ROOT / "scripts" / "install_prism_cli.py").read_text(encoding="utf-8")
         for never in ('"sudo"', '"enable"', "codeburn", '"uninstall"'):
             self.assertNotIn(never, code)
