@@ -67,6 +67,14 @@ export function snapshotTree(repoRoot: string, warnings: string[] = [], failures
     const env = { GIT_INDEX_FILE: tmpIndex };
     // --ignore-errors: an unreadable file is left out rather than failing the snapshot.
     const add = gitIn(repoRoot, ['add', '-A', '--ignore-errors', '--', '.'], env);
+    // A git that gave no answer (could not start, was killed, could not fork) leaves a tree that
+    // misses the working tree, or tracked files when the index was not copied: no snapshot then.
+    // An unreadable file is a plain exit 1, left out with a warning below.
+    const broken = idx.broken ?? add.broken;
+    if (broken) {
+      failures?.push(broken);
+      return null;
+    }
     if (!add.ok) warnings.push(`the working-tree snapshot left out files git could not add (${firstLine(add.stderr)}); changes in them are not reviewed`);
     // PRISM's own output never counts, even where git does not ignore it. (An exclude
     // pathspec on `git add` errors when the path is also ignored, so remove it after.)
@@ -80,10 +88,6 @@ export function snapshotTree(repoRoot: string, warnings: string[] = [], failures
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}
-
-export function objectExists(repoRoot: string, rev: string): boolean {
-  return gitIn(repoRoot, ['cat-file', '-e', rev]).ok;
 }
 
 export function revParse(repoRoot: string, rev: string): string | null {
@@ -180,7 +184,7 @@ export function touchedPaths(d: ParsedDiff): string[] {
  * every object after it; `-z` needs git 2.43), so it is left out and pushed
  * onto `unreadable` for the caller to report.
  */
-export function readBlobs(repoRoot: string, rev: string, paths: string[], unreadable: string[] = []): Map<string, Buffer> {
+export function readBlobs(repoRoot: string, rev: string, paths: string[], unreadable: string[] = [], failures?: string[]): Map<string, Buffer> {
   const out = new Map<string, Buffer>();
   const ok = paths.filter((p) => !/[\n\r]/.test(p));
   unreadable.push(...paths.filter((p) => /[\n\r]/.test(p)));
@@ -188,10 +192,14 @@ export function readBlobs(repoRoot: string, rev: string, paths: string[], unread
   if (!paths.length) return out;
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const k of GIT_HOOK_ENV) delete env[k];
-  const r = spawnSync('git', ['-C', repoRoot, 'cat-file', '--batch'], {
+  const r = retryTransient(() => spawnSync('git', ['-C', repoRoot, 'cat-file', '--batch'], {
     input: paths.map((p) => `${rev}:${p}`).join('\n') + '\n', env, maxBuffer: MAX_BUFFER, stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  if (r.status !== 0 || !r.stdout) return out;
+  }), undefined, failedForResources);
+  // No answer from git is not "no such files": the caller learns why (a missing path is a "missing" line, exit 0).
+  if (r.error || r.signal || r.status !== 0 || !r.stdout) {
+    failures?.push(`git cat-file ${spawnFailure(r) ?? 'gave no output'}`);
+    return out;
+  }
   const buf = r.stdout as Buffer;
   let pos = 0;
   for (const p of paths) {

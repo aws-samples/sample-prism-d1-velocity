@@ -906,6 +906,15 @@ Where 1.11.0 differs from or settles something in the text above:
   not "not installed", so a busy machine never lets a push through unscanned. Both early holds
   write a result file (status `error`). A new result file never replaces another one: two runs on
   one commit in the same millisecond get `-2`, `-3`, ... names.
+  Since 1.21.28 this covers every git call the push check depends on, not only the range: the
+  session baseline lookups, the source of `git push <src>:<dst>`, the working-tree snapshot
+  (`git add`), the session and pushed-commit diffs the tamper check reads, `git cat-file` for the
+  files to scan and the base's gitleaks config, and the commit count of the per-commit scan. A git
+  call that gave no answer is never read as "no such commit", "no change" or "no files": before,
+  a failed session diff dropped the tamper check and a failed `cat-file` scanned nothing, and both
+  let the push through. When git cannot even find the repository, the repository found on disk
+  (its `.git` entry) gets the held push's result file, and a tool window edge lost that way marks
+  the session as having missed an event, so the edit stays the agent's (D6).
 - **A file name with a newline** cannot go through `git cat-file --batch` (its input is one path per
   line; `-z` needs git 2.43), so that file's working-tree copy is not scanned and the run reports
   `secrets_scanned: false` with a warning. At push, the per-commit scan (`gitleaks git`) still reads

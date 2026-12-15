@@ -26,7 +26,7 @@ import { ensureResultsExcluded, makeResult, type Finding, type Severity } from '
 import { ADAPTERS, detectReviewers, findOnPath, normalizeReview, resolveReviewer, runReview, toolVersion, type ReviewerAdapter, type ReviewRequest, type ReviewRun } from '../reviewers/index.js';
 import { fallbackPushBase, type PushBase } from '../pushbase.js';
 import { loadReviewRules } from '../rules.js';
-import { diffTrees, gitIn, matchesAny, parseDiff, readBlobs, revParse, objectExists, snapshotTree, touchedPaths, type ParsedDiff } from './diff.js';
+import { diffTrees, gitIn, matchesAny, parseDiff, readBlobs, snapshotTree, touchedPaths, type ParsedDiff } from './diff.js';
 import { cleanupState, ensureHarnessDir, loadState, missingBaselineWhy, readCache, readStartMarker, saveState, STATE_VERSION, writeCache, type SessionState, type Verdict } from './state.js';
 import { isTamperPath, personsChanges } from './guard.js';
 
@@ -298,6 +298,8 @@ interface Diffs {
    * tamper check then judges the push range against the branch's base instead (integrityChecks).
    */
   noBaseline: string | null;
+  /** With `noBaseline`: what the pushed commits change against the review base (not the working tree). */
+  pushed: ParsedDiff | null;
 }
 
 interface Integrity { tamper: string[]; allowMarkers: ParsedDiff['allowMarkers']; noBaseline?: { why: string; base: string } }
@@ -315,9 +317,19 @@ interface ReviewOutcome {
   toolVersion: string | null;
 }
 
-/** Loads the session state and picks the session's baseline; may narrow the scope to `files`. */
-function loadSession(r: Run): { state: SessionState | null; sessionBase: string; rewritten: boolean; noBaseline: string | null } {
+/**
+ * Loads the session state and picks the session's baseline; may narrow the scope to `files`. Every
+ * git call that gave no answer at all goes to `broken`: a push then holds rather than judging
+ * against a base picked because a lookup failed.
+ */
+function loadSession(r: Run, broken: string[]): { state: SessionState | null; sessionBase: string; rewritten: boolean; noBaseline: string | null } {
   const { repoRoot, session, head, warnings } = r;
+  const git = (args: string[]) => {
+    const o = gitIn(repoRoot, args);
+    if (o.broken) broken.push(o.broken);
+    return o;
+  };
+  const objectExists = (rev: string) => git(['cat-file', '-e', rev]).ok;
   let state: SessionState | null = session ? loadState(repoRoot, session, warnings) : null;
   // A head recorded by an earlier review (fallback) is HEAD at that hook call, not the session's start.
   // A start commit with no tree snapshot counts only with a SessionStart marker: 1.21.25 and older
@@ -330,12 +342,12 @@ function loadSession(r: Run): { state: SessionState | null; sessionBase: string;
   }
   if (!state) return { state, sessionBase: head, rewritten: false, noBaseline };
   let sessionBase = head;
-  if (state.baseline_tree && objectExists(repoRoot, state.baseline_tree)) sessionBase = state.baseline_tree;
+  if (state.baseline_tree && objectExists(state.baseline_tree)) sessionBase = state.baseline_tree;
   else {
     if (state.baseline_tree) warnings.push('the session baseline snapshot is gone (git gc?); comparing against the commit the session started on');
     else if (missing) warnings.push(`no session baseline: ${missing}; ${noBaseline ? 'changes to the checks are judged on the whole push range' : 'uncommitted work from before the session counts as session work'}`);
     else warnings.push(`no working-tree snapshot from SessionStart: ${missingBaselineWhy(repoRoot, session)}; comparing against the commit the session started on`);
-    sessionBase = state.head && objectExists(repoRoot, state.head) ? state.head : head;
+    sessionBase = state.head && objectExists(state.head) ? state.head : head;
   }
   // A reset or rebase past the commit the session started on makes the baseline diff describe the
   // rewrite, not the agent's edits. Compare against the fork point with the start commit instead:
@@ -347,11 +359,11 @@ function loadSession(r: Run): { state: SessionState | null; sessionBase: string;
   const start = state.head;
   let rewritten = false;
   let why: string | null = null;
-  if (start && !objectExists(repoRoot, `${start}^{commit}`)) {
+  if (start && !objectExists(`${start}^{commit}`)) {
     rewritten = true;
     why = 'the commit the session started on is gone, so this run is judged against the branch\'s base instead of the session start';
-  } else if (start && !gitIn(repoRoot, ['merge-base', '--is-ancestor', start, 'HEAD']).ok) {
-    const fork = gitIn(repoRoot, ['merge-base', start, 'HEAD']);
+  } else if (start && !git(['merge-base', '--is-ancestor', start, 'HEAD']).ok) {
+    const fork = git(['merge-base', start, 'HEAD']);
     if (!fork.ok || !fork.stdout) {
       rewritten = true;
       why = 'HEAD shares no history with the commit the session started on, so this run is judged against the branch\'s base instead of the session start';
@@ -359,8 +371,8 @@ function loadSession(r: Run): { state: SessionState | null; sessionBase: string;
       // shortcut: trusts the local remote-tracking ref, which an agent could move with update-ref;
       // a deliberately hostile agent is a non-goal (section 1), the CI gate covers that case.
       const notes: string[] = [];
-      const up = branchBase(repoRoot, head, undefined, r.opts.push, notes);
-      const newer = up && !up.emptyTree && up.base !== fork.stdout && gitIn(repoRoot, ['merge-base', '--is-ancestor', fork.stdout, up.base]).ok;
+      const up = branchBase(repoRoot, head, undefined, r.opts.push, notes, broken);
+      const newer = up && !up.emptyTree && up.base !== fork.stdout && git(['merge-base', '--is-ancestor', fork.stdout, up.base]).ok;
       sessionBase = newer ? up.base : fork.stdout;
       if (newer) warnings.push(...notes);
       why = `HEAD is no longer a descendant of the commit the session started on (branch switch, reset or rebase); session changes are counted from where the two histories meet${newer ? `, leaving out the upstream commits since then (${up.label})` : ''}`;
@@ -380,39 +392,50 @@ function loadSession(r: Run): { state: SessionState | null; sessionBase: string;
 /**
  * The current tree, the base it is compared with, and the review and session diffs; or why the
  * push target is unknown (the command does not say), or why git could not work it out (`failed`).
+ * At a push every git call here that gave no answer (could not start, was killed, could not fork,
+ * past the spawn retries) holds the push with git's reason: a lookup that failed is never read as
+ * "no such commit" or "no change". Elsewhere a failed diff throws, and lookups fall back as before.
  */
 function resolveDiffs(r: Run): Diffs | { unknown: string } | { failed: string } {
   const { repoRoot, opts, warnings, head } = r;
   const push = opts.push;
   if (push?.unknown) return { unknown: push.unknown };
-  const { state, sessionBase, rewritten, noBaseline } = loadSession(r);
-  // A push of something other than HEAD (`git push origin other:main`) reviews that commit's tree.
+  const atPush = r.event === 'pre-push';
+  const broken: string[] = [];
+  const { state, sessionBase, rewritten, noBaseline } = loadSession(r, broken);
+  if (atPush && broken.length) return { failed: `git could not read this session's baseline (${broken[0]})` };
+  const revParse = (rev: string) => {
+    const o = gitIn(repoRoot, ['rev-parse', '--verify', '--quiet', rev]);
+    if (o.broken) broken.push(o.broken);
+    return o.ok && o.stdout ? o.stdout : null;
+  };
+  // A push of another ref than HEAD (`<src>:<dst>`) reviews that commit's tree.
   let tip = head;
   let current: string | null = null;
   if (push?.src && push.src !== 'HEAD') {
     // A source git cannot resolve makes git refuse the push; HEAD is reviewed instead.
-    const src = revParse(repoRoot, `${push.src}^{commit}`);
+    const src = revParse(`${push.src}^{commit}`);
     if (src && src !== head) {
       tip = src;
-      current = revParse(repoRoot, `${src}^{tree}`);
+      current = revParse(`${src}^{tree}`);
     }
+    if (atPush && broken.length) return { failed: `git could not resolve what this push sends (${broken[0]})` };
   }
   const failures: string[] = [];
   if (!current) current = opts.mode === 'staged' ? (gitIn(repoRoot, ['write-tree']).stdout || null) : snapshotTree(repoRoot, warnings, failures);
   if (!current) {
     const why = `could not snapshot the working tree${failures.length ? ` (${failures[0]})` : ''}`;
-    if (r.event === 'pre-push') return { failed: why };
+    if (atPush) return { failed: why };
     throw new Error(why);
   }
   let reviewBase: string;
   let upstreamLabel: string | null = null;
   if (opts.mode === 'staged') reviewBase = head;
   else if (r.scope === 'branch' || opts.mode === 'since' || !state || rewritten || tip !== head) {
-    const broken: string[] = [];
     const b = branchBase(repoRoot, tip, opts.since, push, warnings, broken);
     // At a push a broken lookup fails closed even when the chain found a base past it: that base may
     // leave out commits the push sends. (A load spike that outlasts the spawn retries lands here.)
-    if (r.event === 'pre-push' && (!b || broken.length)) {
+    if (atPush && (!b || broken.length)) {
       return { failed: `git could not work out which commits this push sends (${broken[0] ?? 'git gave no base for the push range'})` };
     }
     if (!b) {
@@ -424,17 +447,33 @@ function resolveDiffs(r: Run): Diffs | { unknown: string } | { failed: string } 
     }
   } else reviewBase = sessionBase;
 
-  const diffText = diffTrees(repoRoot, reviewBase, current, failures);
-  if (diffText === null) {
-    if (r.event === 'pre-push') return { failed: failures[0] ?? 'git diff failed' };
-    throw new Error('git diff failed');
-  }
+  // Each diff fails the same way: at a push it holds with git's reason, elsewhere it throws.
+  const diffOrFail = (from: string, to: string): string | { failed: string } => {
+    const text = diffTrees(repoRoot, from, to, failures);
+    if (text !== null) return text;
+    const why = failures.at(-1) ?? 'git diff failed';
+    if (atPush) return { failed: why };
+    throw new Error(why);
+  };
+  const diffText = diffOrFail(reviewBase, current);
+  if (typeof diffText !== 'string') return diffText;
   const diff = parseDiff(diffText);
   // With no fork point, the session diff is the review diff (judged against the branch's base).
-  const sessionDiff = state && !rewritten && reviewBase !== sessionBase && opts.mode !== 'staged'
-    ? parseDiff(diffTrees(repoRoot, sessionBase, current) ?? '')
-    : diff;
-  return { state, rewritten, noBaseline, tip, current, reviewBase, upstreamLabel, diffText, diff, sessionDiff };
+  // A session diff git could not produce would hide every tamper change, so it fails like the review diff.
+  let sessionDiff = diff;
+  if (state && !rewritten && reviewBase !== sessionBase && opts.mode !== 'staged') {
+    const text = diffOrFail(sessionBase, current);
+    if (typeof text !== 'string') return text;
+    sessionDiff = parseDiff(text);
+  }
+  // No SessionStart baseline: tamper is judged on the pushed commits, not the working tree.
+  let pushed: ParsedDiff | null = null;
+  if (noBaseline !== null) {
+    const text = tip === head ? diffOrFail(reviewBase, tip) : diffText;
+    if (typeof text !== 'string') return text;
+    pushed = parseDiff(text);
+  }
+  return { state, rewritten, noBaseline, pushed, tip, current, reviewBase, upstreamLabel, diffText, diff, sessionDiff };
 }
 
 /**
@@ -461,10 +500,9 @@ function integrityChecks(r: Run, d: Diffs): Integrity {
   // A push with no SessionStart baseline: nothing tells the session's commits from earlier ones, so
   // every guarded file the pushed commits change against the branch's base counts (fail safe).
   // Judged on the pushed commits, not the working tree: uncommitted edits do not leave with the push,
-  // and cannot hide a committed change either. If git cannot diff them, the working-tree diff is used.
+  // and cannot hide a committed change either.
   if (d.noBaseline !== null) {
-    const text = d.tip === r.head ? diffTrees(r.repoRoot, d.reviewBase, d.tip) : d.diffText;
-    const pushed = text === null ? d.diff : parseDiff(text);
+    const pushed = d.pushed ?? d.diff;
     return {
       tamper: persons(touchedPaths(pushed).filter(isTamperPath)),
       allowMarkers: pushed.allowMarkers,
@@ -488,11 +526,11 @@ function integrityChecks(r: Run, d: Diffs): Integrity {
  * Stateless runs: when the diff changes the scanner's own config, scan with
  * the base's version of it, so a change cannot allowlist itself.
  */
-function scannerOverride(r: Run, d: Diffs): ScannerConfigOverride | undefined {
+function scannerOverride(r: Run, d: Diffs, gitFailures: string[]): ScannerConfigOverride | undefined {
   if (d.state && !d.rewritten && d.noBaseline === null) return undefined;
   const changed = touchedPaths(d.diff).filter((p) => SCANNER_CONFIG.has(p));
   if (!changed.length) return undefined;
-  const blobs = readBlobs(r.repoRoot, d.reviewBase, [...SCANNER_CONFIG]);
+  const blobs = readBlobs(r.repoRoot, d.reviewBase, [...SCANNER_CONFIG], [], gitFailures);
   r.warnings.push(`this change edits ${changed.join(', ')}; secrets were scanned with the base's version of the gitleaks config`);
   return {
     config: blobs.get('.gitleaks.toml') ?? null,
@@ -504,13 +542,18 @@ function scannerOverride(r: Run, d: Diffs): ScannerConfigOverride | undefined {
 /** gitleaks on the changed files, filtered to added lines (section 6.1), and in branch scope on every commit of the range. */
 function secretScan(r: Run, d: Diffs): SecretScan {
   const { repoRoot, warnings, opts } = r;
-  const override = scannerOverride(r, d);
+  const gitFailures: string[] = [];
+  const override = scannerOverride(r, d, gitFailures);
   const scanPaths = d.diff.files.filter((f) => !f.deleted && f.added.size && !SCANNER_CONFIG.has(f.path)).map((f) => f.path);
   const unreadable: string[] = [];
-  const blobs = readBlobs(repoRoot, d.current, scanPaths, unreadable);
-  const scan = timedScan(r, 'the changed files', (timeoutMs) =>
-    scanFiles(repoRoot, [...blobs].map(([path, content]) => ({ path, content })), opts.gitleaksBin, { override, timeoutMs }),
-  { status: 'error', findings: [], version: null, reason: null, skipped: [] });
+  const blobs = readBlobs(repoRoot, d.current, scanPaths, unreadable, gitFailures);
+  // Files (or the base's gitleaks config) git could not hand over are not scanned at all: an error,
+  // never a clean scan of fewer files.
+  const scan: FileScan = gitFailures.length
+    ? { status: 'error', findings: [], version: null, reason: `git could not read the files to scan (${gitFailures[0]})`, skipped: [] }
+    : timedScan(r, 'the changed files', (timeoutMs) =>
+      scanFiles(repoRoot, [...blobs].map(([path, content]) => ({ path, content })), opts.gitleaksBin, { override, timeoutMs }),
+    { status: 'error', findings: [], version: null, reason: null, skipped: [] });
   // A path git cannot hand over one per line is unscanned, like an unsafe one: never a clean result.
   scan.skipped.push(...unreadable);
   if (scan.status === 'missing') warnings.push(`secrets not scanned: ${scan.reason}. Install it: ${gitleaksInstallHint()}`);
@@ -535,8 +578,15 @@ function secretScan(r: Run, d: Diffs): SecretScan {
 function commitScan(r: Run, d: Diffs, override: ScannerConfigOverride | undefined): CommitScan | null {
   if (r.scope !== 'branch' || r.opts.mode === 'staged') return null;
   // A commit base gives `base..tip`; the empty tree (a first push) means the tip's whole history.
-  const range = revParse(r.repoRoot, `${d.reviewBase}^{commit}`) ? `${d.reviewBase}..${d.tip}` : d.tip;
-  const count = gitIn(r.repoRoot, ['rev-list', '--count', range]);
+  const base = gitIn(r.repoRoot, ['rev-parse', '--verify', '--quiet', `${d.reviewBase}^{commit}`]);
+  const range = base.ok && base.stdout ? `${d.reviewBase}..${d.tip}` : d.tip;
+  const count = base.broken ? base : gitIn(r.repoRoot, ['rev-list', '--count', range]);
+  // A count git could not give is not "no commits": the pushed commits are then unscanned.
+  if (count.broken) {
+    const h: CommitScan = { status: 'error', findings: [], reason: `git could not list the pushed commits (${count.broken})` };
+    r.warnings.push(`commits not scanned for secrets: ${h.reason}`);
+    return h;
+  }
   if (!count.ok || count.stdout === '0') return null;
   const h = timedScan(r, 'the pushed commits', (timeoutMs) => scanCommits(r.repoRoot, range, r.opts.gitleaksBin, { override, timeoutMs }),
     { status: 'error', findings: [], reason: null });
@@ -791,6 +841,17 @@ function holdPush(v: HarnessVerdict, why: 'push-unknown' | 'secrets-scan-failed'
     v.result_path = rel.startsWith('..') ? written : rel;
   }
   return v;
+}
+
+/**
+ * A push held because git could not even find the repository (could not start, could not fork),
+ * at `repoRoot` as found on disk: the same verdict and result file as any other git failure.
+ */
+export function holdPushGitDown(repoRoot: string, reason: string, opts: { client: string | null; session: string | null; now?: () => Date }): HarnessVerdict {
+  const now = opts.now ?? (() => new Date());
+  const blockOn = readHarnessConfig(repoRoot).block_on;
+  const v = emptyVerdict({ session: opts.session, scope: 'branch', maxRounds: 1, blockOn, warnings: [] });
+  return holdPush(v, 'secrets-scan-failed', reason, { repoRoot, event: 'pre-push', client: opts.client, session: opts.session, scope: 'branch', started: now().toISOString(), t0: Date.now(), now, blockOn });
 }
 
 /**
