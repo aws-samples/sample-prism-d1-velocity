@@ -1,7 +1,7 @@
 /**
  * gitleaks: shared starter config, report parsing, and the pre-commit scan.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -10,6 +10,8 @@ import { makeResult, REASON_GITLEAKS_MISSING, type Finding, type PrismResult } f
 import { writeRepoResult } from './result-store.js';
 import { run } from '../utils/exec.js';
 import { toolVersion } from './reviewers/index.js';
+import spawn from 'cross-spawn';
+import { failedForResources, retryTransient, spawnFailure, stderrGist } from '../utils/spawn-retry.js';
 
 /**
  * Starter gitleaks config, written only when the repo has none.
@@ -250,6 +252,33 @@ export interface CommitScan {
   reason: string | null;
 }
 
+/** Start errors that mean the binary is not there (or not runnable): gitleaks counts as missing. */
+const NOT_INSTALLED = new Set(['ENOENT', 'EACCES', 'ENOTDIR']);
+
+/**
+ * `gitleaks version` for the harness scans. Missing only when the binary is not there or answers
+ * without success; a start that fails for another reason (EAGAIN on a loaded machine, after the
+ * retries), a kill or a timeout is an error, so a push check never reads a busy machine as "no
+ * gitleaks" and lets the push through unscanned.
+ */
+export function probeGitleaks(gitleaksBin: string): { version: string } | { missing: string } | { error: string } {
+  const r = retryTransient(() => spawn.sync(gitleaksBin, ['version'], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] }), undefined, failedForResources);
+  const code = String((r.error as NodeJS.ErrnoException | undefined)?.code ?? '');
+  if (r.error && NOT_INSTALLED.has(code)) return { missing: 'gitleaks is not installed' };
+  // A binary that is there but cannot answer (a Go runtime that could not start a thread exits 2).
+  if (r.error || r.signal || r.status !== 0) return { error: `gitleaks version ${spawnFailure(r)}` };
+  const version = ((r.stdout || r.stderr || '').trim().split('\n')[0] || '').trim();
+  return parseGitleaksVersion(version) ? { version } : { missing: 'gitleaks is not installed' };
+}
+
+/** Why a gitleaks scan gave no readable report. */
+function scanFailure(name: string, r: SpawnSyncReturns<string>, timeoutMs: number): string {
+  if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') return `${name} timed out after ${Math.round(timeoutMs / 1000)} s`;
+  if (r.error || r.signal) return `${name} ${spawnFailure(r)}`;
+  const tail = stderrGist(r.stderr, 400);
+  return `${name} exited ${r.status} without a readable report${tail ? `: ${tail}` : ''}`;
+}
+
 /**
  * `gitleaks git` over every commit in `range` (a `git log` revision range such
  * as `base..tip`, or `tip` for the whole history), so a secret added and then
@@ -258,9 +287,9 @@ export interface CommitScan {
  * read, never `Secret` or `Match`.
  */
 export function scanCommits(repoRoot: string, range: string, gitleaksBin = 'gitleaks', opts: ScanOptions = {}): CommitScan {
-  const version = toolVersion(gitleaksBin, ['version']);
-  const parsed = parseGitleaksVersion(version);
-  if (!parsed) return { status: 'missing', findings: [], reason: 'gitleaks is not installed' };
+  const probe = probeGitleaks(gitleaksBin);
+  if ('error' in probe) return { status: 'error', findings: [], reason: probe.error };
+  if ('missing' in probe) return { status: 'missing', findings: [], reason: probe.missing };
   if (range.startsWith('-')) return { status: 'error', findings: [], reason: 'invalid commit range' };
   const dir = mkdtempSync(join(tmpdir(), 'prism-harness-glgit-'));
   try {
@@ -270,7 +299,8 @@ export function scanCommits(repoRoot: string, range: string, gitleaksBin = 'gitl
     const report = join(dir, 'report.json');
     const args = ['git', repoRoot, `--log-opts=${range}`, '--redact', '--no-banner', '--exit-code=1', '--report-format=json', `--report-path=${report}`,
       ...configArgs(repoRoot, cfgDir, empty, opts.override)];
-    const r = spawnSync(gitleaksBin, args, { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeoutMs ?? GITLEAKS_SCAN_TIMEOUT_MS });
+    const timeoutMs = opts.timeoutMs ?? GITLEAKS_SCAN_TIMEOUT_MS;
+    const r = retryTransient(() => spawnSync(gitleaksBin, args, { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs }), undefined, failedForResources);
     let arr: any[] | null = null; // any: gitleaks JSON; only location, rule and commit are read
     try { const v = JSON.parse(readFileSync(report, 'utf8')); arr = Array.isArray(v) ? v : null; } catch { arr = null; }
     const findings: CommitSecret[] = (arr ?? [])
@@ -283,9 +313,7 @@ export function scanCommits(repoRoot: string, range: string, gitleaksBin = 'gitl
       }));
     if (r.status === 0 && arr !== null) return { status: 'ok', findings: [], reason: null };
     if (r.status === 1 && arr !== null) return { status: findings.length ? 'findings' : 'ok', findings, reason: null };
-    if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') return { status: 'error', findings: [], reason: `gitleaks git timed out after ${Math.round((opts.timeoutMs ?? GITLEAKS_SCAN_TIMEOUT_MS) / 1000)} s` };
-    const why = (r.error?.message || r.stderr || '').trim().split('\n').slice(-3).join(' ').slice(0, 400);
-    return { status: 'error', findings: [], reason: `gitleaks git exited ${r.status} without a readable report: ${why}` };
+    return { status: 'error', findings: [], reason: scanFailure('gitleaks git', r, timeoutMs) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -301,10 +329,11 @@ export function scanCommits(repoRoot: string, range: string, gitleaksBin = 'gitl
  * not scanned and is listed in `skipped`.
  */
 export function scanFiles(repoRoot: string, files: FileToScan[], gitleaksBin = 'gitleaks', opts: ScanOptions = {}): FileScan {
-  const version = toolVersion(gitleaksBin, ['version']);
-  const parsed = parseGitleaksVersion(version);
-  if (!parsed) return { status: 'missing', findings: [], version: null, reason: 'gitleaks is not installed', skipped: [] };
-  const [maj, min] = parsed;
+  const probe = probeGitleaks(gitleaksBin);
+  if ('error' in probe) return { status: 'error', findings: [], version: null, reason: probe.error, skipped: [] };
+  if ('missing' in probe) return { status: 'missing', findings: [], version: null, reason: probe.missing, skipped: [] };
+  const version = probe.version;
+  const [maj, min] = parseGitleaksVersion(version)!;
   if (maj < GITLEAKS_MIN_DIR_VERSION[0] || (maj === GITLEAKS_MIN_DIR_VERSION[0] && min < GITLEAKS_MIN_DIR_VERSION[1])) {
     return { status: 'missing', findings: [], version, reason: `gitleaks ${version} has no dir command (needs ${GITLEAKS_MIN_DIR_VERSION.join('.')} or later)`, skipped: [] };
   }
@@ -326,15 +355,14 @@ export function scanFiles(repoRoot: string, files: FileToScan[], gitleaksBin = '
     const report = join(dir, 'report.json');
     const args = ['dir', '.', '--redact', '--no-banner', '--exit-code=1', '--report-format=json', `--report-path=${report}`,
       ...configArgs(repoRoot, cfgDir, empty, opts.override)];
-    const r = spawnSync(gitleaksBin, args, { cwd: src, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeoutMs ?? GITLEAKS_SCAN_TIMEOUT_MS });
+    const timeoutMs = opts.timeoutMs ?? GITLEAKS_SCAN_TIMEOUT_MS;
+    const r = retryTransient(() => spawnSync(gitleaksBin, args, { cwd: src, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs }), undefined, failedForResources);
     let findings: Finding[] | null = null;
     try { findings = parseGitleaksReport(readFileSync(report, 'utf8')); } catch { findings = null; }
     if (findings) findings = findings.map((f) => ({ ...f, file: f.file.replace(/^\.\//, '') }));
     if (r.status === 0 && findings !== null && findings.length === 0) return { status: 'ok', findings: [], version, reason: null, skipped };
     if (r.status === 1 && findings && findings.length > 0) return { status: 'findings', findings, version, reason: null, skipped };
-    if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') return { status: 'error', findings: [], version, reason: `gitleaks timed out after ${Math.round((opts.timeoutMs ?? GITLEAKS_SCAN_TIMEOUT_MS) / 1000)} s`, skipped };
-    const why = (r.error?.message || r.stderr || '').trim().split('\n').slice(-3).join(' ').slice(0, 400);
-    return { status: 'error', findings: [], version, reason: `gitleaks exited ${r.status} without a readable report: ${why}`, skipped };
+    return { status: 'error', findings: [], version, reason: scanFailure('gitleaks', r, timeoutMs), skipped };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

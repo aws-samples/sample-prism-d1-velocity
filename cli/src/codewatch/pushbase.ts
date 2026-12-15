@@ -13,13 +13,19 @@
  * A found ref is turned into its merge-base with the tip.
  */
 import { spawnSync } from 'node:child_process';
+import { failedForResources, retryTransient, spawnFailure } from '../utils/spawn-retry.js';
 
 const GIT_HOOK_ENV = ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_PREFIX', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
 
-function g(repoRoot: string, args: string[], input?: string): string | null {
+/**
+ * stdout of one git call, or null. `broken`, when given, collects why git gave no answer at all
+ * (could not start, killed, an exit other than 0 or 1), as against a plain "no" (exit 1).
+ */
+function gitOut(repoRoot: string, args: string[], input?: string, broken?: string[]): string | null {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const k of GIT_HOOK_ENV) delete env[k];
-  const r = spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8', env, input, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] });
+  const r = retryTransient(() => spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8', env, input, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'] }), undefined, failedForResources);
+  if (broken && (r.error || r.signal || (r.status !== 0 && r.status !== 1))) broken.push(`git ${args[0]} ${spawnFailure(r)}`);
   return r.status === 0 && !r.error ? (r.stdout || '').trim() : null;
 }
 
@@ -37,8 +43,8 @@ export interface PushBase {
 export const NO_REMOTE_LABEL = 'commits not on any remote';
 
 /** The empty tree object of this repository's hash format. */
-export function emptyTree(repoRoot: string): string | null {
-  return g(repoRoot, ['hash-object', '-t', 'tree', '--stdin'], '');
+export function emptyTree(repoRoot: string, broken?: string[]): string | null {
+  return gitOut(repoRoot, ['hash-object', '-t', 'tree', '--stdin'], '', broken);
 }
 
 const shortRef = (ref: string) => ref.replace(/^refs\/remotes\//, '');
@@ -47,9 +53,14 @@ const shortRef = (ref: string) => ref.replace(/^refs\/remotes\//, '');
 const SAFE_NAME = /^[A-Za-z0-9._/-]{1,200}$/;
 const safe = (s: string | null | undefined): s is string => !!s && SAFE_NAME.test(s) && !s.startsWith('-') && !s.includes('..');
 
-/** The base for `tip` when no upstream is set. Null only when git itself fails. */
-export function fallbackPushBase(repoRoot: string, opts: { remote?: string | null; dst?: string | null; branch?: string | null; tip: string }): PushBase | null {
+/**
+ * The base for `tip` when no upstream is set. Null only when git itself fails. `opts.broken`, when
+ * given, collects every git call that gave no answer at all, even one the chain stepped past: the
+ * caller can then refuse a base found only because a lookup before it broke.
+ */
+export function fallbackPushBase(repoRoot: string, opts: { remote?: string | null; dst?: string | null; branch?: string | null; tip: string; broken?: string[] }): PushBase | null {
   const { tip } = opts;
+  const g = (root: string, args: string[], input?: string) => gitOut(root, args, input, opts.broken);
   const remotes = [...new Set([opts.remote, 'origin'].filter(safe))];
   const candidates: string[] = [];
   const first = remotes[0];
@@ -67,7 +78,7 @@ export function fallbackPushBase(repoRoot: string, opts: { remote?: string | nul
     if (mb) return { base: mb, label: shortRef(c), emptyTree: false, note: null };
   }
 
-  const empty = emptyTree(repoRoot);
+  const empty = emptyTree(repoRoot, opts.broken);
   const anyRemote = g(repoRoot, ['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes']);
   if (anyRemote === null || empty === null) return null;
   if (anyRemote) {

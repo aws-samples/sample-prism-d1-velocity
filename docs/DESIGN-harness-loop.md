@@ -895,6 +895,17 @@ Where 1.11.0 differs from or settles something in the text above:
   for writing the result, and a step with under a second left is not started. A secret scan that
   cannot finish in time is `stop` with `secrets-scan-failed` at push, so the push is denied rather
   than the client killing the hook; a review that runs out of time fails open (D1).
+- **A busy machine (since 1.21.27).** With many hooks, agents or builds at once, starting git or
+  gitleaks can fail for a moment (EAGAIN, ENOMEM, EMFILE). Every git and gitleaks start in the push
+  check is retried after 50, 200 and 500 ms. When git still gives no answer (could not start, was
+  killed, an exit other than 0 or 1) while reading HEAD or working out the push range, including a
+  lookup the fallback chain stepped past, the push is `stop` with `secrets-scan-failed`, and
+  `next_action` and `scan_error` say "the secret scan could not run" with git's own reason.
+  `push-unknown` ("could not tell which commits") is kept for a command that does not say what it
+  pushes. A gitleaks whose version probe fails for any reason but a missing binary is an error,
+  not "not installed", so a busy machine never lets a push through unscanned. Both early holds
+  write a result file (status `error`). A new result file never replaces another one: two runs on
+  one commit in the same millisecond get `-2`, `-3`, ... names.
 - **A file name with a newline** cannot go through `git cat-file --batch` (its input is one path per
   line; `-z` needs git 2.43), so that file's working-tree copy is not scanned and the run reports
   `secrets_scanned: false` with a warning. At push, the per-commit scan (`gitleaks git`) still reads
@@ -931,7 +942,8 @@ Where 1.11.0 differs from or settles something in the text above:
   and snapshot excludes PRISM's own output, so a change there is never seen (the section 6.2
   non-goal).
 - **`human_why: secrets-scan-failed`** is added for "gitleaks ran but gave no verdict" at push
-  (section 12), which holds the push.
+  (section 12), which holds the push. Since 1.21.27 it also covers git failing before the scan,
+  and the verdict's `scan_error` holds the reason.
 - **`fail_open`** is also a top-level verdict field, not only in the result file.
 - **Secrets are filtered to added lines in every scope**, not only `new-lines`, so a pre-existing
   secret in a touched file does not block.

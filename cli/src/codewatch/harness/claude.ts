@@ -542,6 +542,11 @@ export function runClaudeHook(event: ClaudeEvent, stdin: string, deps: ClaudeHoo
 
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
   const top = gitIn(cwd, ['rev-parse', '--show-toplevel']);
+  // git that could not start or was killed (a loaded machine, past the spawn retries) is not "no
+  // repository here": a push is held with git's reason. A git that ran says `fatal:` outside a repo.
+  if (event === 'pre-push' && top.broken && !/^fatal:/m.test(top.stderr)) {
+    return deny(`PRISM harness: the secret scan could not run: ${clip(oneLine(top.broken), 300)}. The push is held. Tell the person this reason; if the machine was busy, retry the push once the load drops.`);
+  }
   if (!top.ok || !top.stdout) return '';
   const repoRoot = top.stdout;
   const session = sanitizeSession(input.session_id);

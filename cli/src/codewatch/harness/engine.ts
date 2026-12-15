@@ -91,6 +91,8 @@ export interface HarnessVerdict {
   reviewer: { tool: string; model: string | null; attempts: number; wall_s: number; cost_usd: number | null } | null;
   result_path: string | null;
   fail_open: boolean;
+  /** At a push held as `secrets-scan-failed`: why the secret scan could not run or gave no verdict. */
+  scan_error: string | null;
 }
 
 export interface HarnessOptions {
@@ -138,7 +140,7 @@ function emptyVerdict(opts: { session: string | null; scope: Scope; maxRounds: n
     schema: VERDICT_SCHEMA, version: VERDICT_VERSION, verdict: 'pass', round: 1, max_rounds: opts.maxRounds,
     session: opts.session, scope: opts.scope, diff: { files: 0, added_lines: 0, hash: null, cached: false },
     secrets_scanned: false, secrets: [], commit_secrets: [], block_on: opts.blockOn, findings: [], dropped: { out_of_scope: 0, unknown_file: 0 },
-    reasons: [], next_action: '', human_needed: false, human_why: null, warnings: opts.warnings, reviewer: null, result_path: null, fail_open: false,
+    reasons: [], next_action: '', human_needed: false, human_why: null, warnings: opts.warnings, reviewer: null, result_path: null, fail_open: false, scan_error: null,
   };
 }
 
@@ -147,13 +149,19 @@ function emptyVerdict(opts: { session: string | null; scope: Scope; maxRounds: n
  * upstream, then what the push writes to and the shared fallback chain
  * (pushbase.ts), down to the commits on no remote and, on a first push, the
  * empty tree. Never "HEAD": that would review only uncommitted work while
- * commits leave the machine. Null only when git itself fails.
+ * commits leave the machine. Null only when git itself fails. Every git call
+ * that gave no answer at all goes to `broken`, also one the chain stepped past.
  */
-function branchBase(repoRoot: string, tip: string, since: string | undefined, push: PushTarget | undefined, warnings: string[]): PushBase | null {
+function branchBase(repoRoot: string, tip: string, since: string | undefined, push: PushTarget | undefined, warnings: string[], broken: string[] = []): PushBase | null {
+  const git = (args: string[]) => {
+    const o = gitIn(repoRoot, args);
+    if (o.broken) broken.push(o.broken);
+    return o;
+  };
   const merge = (ref: string, label: string): PushBase | null => {
-    const sha = revParse(repoRoot, `${ref}^{commit}`);
-    if (!sha) return null;
-    const mb = gitIn(repoRoot, ['merge-base', sha, tip]);
+    const rp = git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+    if (!rp.ok || !rp.stdout) return null;
+    const mb = git(['merge-base', rp.stdout, tip]);
     return mb.ok && mb.stdout ? { base: mb.stdout, label, emptyTree: false, note: null } : null;
   };
   if (since && !since.startsWith('-')) {
@@ -163,8 +171,8 @@ function branchBase(repoRoot: string, tip: string, since: string | undefined, pu
   }
   const up = merge('@{upstream}', '@{upstream}');
   if (up) return up;
-  const branch = gitIn(repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout || null;
-  const b = fallbackPushBase(repoRoot, { remote: push?.remote, dst: push?.dst, branch, tip });
+  const branch = git(['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout || null;
+  const b = fallbackPushBase(repoRoot, { remote: push?.remote, dst: push?.dst, branch, tip, broken });
   if (b?.note) warnings.push(b.note);
   return b;
 }
@@ -206,7 +214,10 @@ function committedAction(hits: CommitSecret[], base: string | undefined): string
   return `Stop. A secret is in commit ${listFive(commits)} at ${where}, which this push would send. Removing it in a new commit does not help: the earlier commit still carries the value. Do not push. Tell the person: they must rotate the key, then rewrite the unpushed history so no commit holds it${onto} before pushing. Offer to do the history rewrite only if the person asks.`;
 }
 
-/** Fixed-template text for the agent. Never contains reviewer prose. */
+/** A failure reason on one line, short enough for the deny text. */
+const clipReason = (s: string) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > 400 ? `${t.slice(0, 400)}...` : t; };
+
+/** Fixed-template text for the agent. Never contains reviewer prose; a scan failure's reason is git's or gitleaks' own words. */
 function nextAction(v: HarnessVerdict, integ?: Integrity, base?: string, event?: HarnessEvent): string {
   if (v.verdict === 'pass' && event === 'pre-push' && v.findings.length) {
     return `The push is allowed: the PRISM push check blocks only on secrets, secret-scan failures and changes to the checks. The review found ${plural(v.findings.length, 'issue')} in this push, listed below; they are candidates for a follow-up change.`;
@@ -217,7 +228,7 @@ function nextAction(v: HarnessVerdict, integ?: Integrity, base?: string, event?:
       case 'tamper': return integ && (integ.tamper.length || integ.allowMarkers.length)
         ? tamperAction(integ, v.session !== null)
         : 'Stop. This change touched PRISM, secret-scan or hook configuration. Tell the person what you changed there and why; do not undo or repeat the change to get past the check.';
-      case 'secrets-scan-failed': return 'Stop. The secret scan did not finish or gave no verdict, so the push is held. Tell the person why (see the warnings): a timeout means the scan needs more time than the hook allows; otherwise check gitleaks and its config.';
+      case 'secrets-scan-failed': return `Stop. The secret scan could not run: ${clipReason(v.scan_error ?? 'no reason was recorded')}. The push is held, because PRISM cannot tell whether it carries a secret. Tell the person this reason. A timeout or "could not start (EAGAIN)" means the machine was too busy (many hooks, agents or builds at once): retry the push once the load drops. Otherwise check git, gitleaks and its config.`;
       case 'push-unknown': return 'Stop. PRISM could not tell which commits this push would send, so it is held. Push one branch at a time with an explicit remote and branch (git push origin <branch>), or tell the person why it was held.';
       case 'max-rounds': return `Stop fixing: the ${plural(v.max_rounds, 'fix round')} for this session are used. Report the remaining blocking findings to the person${v.secrets.length ? ', and do not push while a secret remains' : ''}.`;
       case 'no-progress': return 'Stop: nothing changed since the last review. Report the remaining blocking findings to the person instead of trying again.';
@@ -366,8 +377,11 @@ function loadSession(r: Run): { state: SessionState | null; sessionBase: string;
   return { state, sessionBase, rewritten, noBaseline };
 }
 
-/** The current tree, the base it is compared with, and the review and session diffs; or why the push target is unknown. */
-function resolveDiffs(r: Run): Diffs | { unknown: string } {
+/**
+ * The current tree, the base it is compared with, and the review and session diffs; or why the
+ * push target is unknown (the command does not say), or why git could not work it out (`failed`).
+ */
+function resolveDiffs(r: Run): Diffs | { unknown: string } | { failed: string } {
   const { repoRoot, opts, warnings, head } = r;
   const push = opts.push;
   if (push?.unknown) return { unknown: push.unknown };
@@ -383,15 +397,25 @@ function resolveDiffs(r: Run): Diffs | { unknown: string } {
       current = revParse(repoRoot, `${src}^{tree}`);
     }
   }
-  if (!current) current = opts.mode === 'staged' ? (gitIn(repoRoot, ['write-tree']).stdout || null) : snapshotTree(repoRoot, warnings);
-  if (!current) throw new Error('could not snapshot the working tree');
+  const failures: string[] = [];
+  if (!current) current = opts.mode === 'staged' ? (gitIn(repoRoot, ['write-tree']).stdout || null) : snapshotTree(repoRoot, warnings, failures);
+  if (!current) {
+    const why = `could not snapshot the working tree${failures.length ? ` (${failures[0]})` : ''}`;
+    if (r.event === 'pre-push') return { failed: why };
+    throw new Error(why);
+  }
   let reviewBase: string;
   let upstreamLabel: string | null = null;
   if (opts.mode === 'staged') reviewBase = head;
   else if (r.scope === 'branch' || opts.mode === 'since' || !state || rewritten || tip !== head) {
-    const b = branchBase(repoRoot, tip, opts.since, push, warnings);
+    const broken: string[] = [];
+    const b = branchBase(repoRoot, tip, opts.since, push, warnings, broken);
+    // At a push a broken lookup fails closed even when the chain found a base past it: that base may
+    // leave out commits the push sends. (A load spike that outlasts the spawn retries lands here.)
+    if (r.event === 'pre-push' && (!b || broken.length)) {
+      return { failed: `git could not work out which commits this push sends (${broken[0] ?? 'git gave no base for the push range'})` };
+    }
     if (!b) {
-      if (r.event === 'pre-push') return { unknown: 'git could not tell which commits this push carries' };
       warnings.push('git could not tell which commits are on a remote; reviewing uncommitted changes only');
       reviewBase = head;
     } else {
@@ -400,8 +424,11 @@ function resolveDiffs(r: Run): Diffs | { unknown: string } {
     }
   } else reviewBase = sessionBase;
 
-  const diffText = diffTrees(repoRoot, reviewBase, current);
-  if (diffText === null) throw new Error('git diff failed');
+  const diffText = diffTrees(repoRoot, reviewBase, current, failures);
+  if (diffText === null) {
+    if (r.event === 'pre-push') return { failed: failures[0] ?? 'git diff failed' };
+    throw new Error('git diff failed');
+  }
   const diff = parseDiff(diffText);
   // With no fork point, the session diff is the review diff (judged against the branch's base).
   const sessionDiff = state && !rewritten && reviewBase !== sessionBase && opts.mode !== 'staged'
@@ -665,6 +692,7 @@ function decide(r: Run, v: HarnessVerdict, state: SessionState | null, integ: In
     verdict = 'stop'; why = 'secret-committed';
   } else if ((sec.scan.status === 'error' || sec.history?.status === 'error') && r.event === 'pre-push') {
     verdict = 'stop'; why = 'secrets-scan-failed';
+    v.scan_error = (sec.scan.status === 'error' ? sec.scan.reason : sec.history?.reason) ?? null;
   } else if (v.secrets.length || v.findings.some((f) => f.blocking)) {
     verdict = 'fix';
   }
@@ -731,6 +759,40 @@ function persist(r: Run, v: HarnessVerdict, d: Diffs, sec: SecretScan, rev: Revi
   }
 }
 
+/** What a push held before any scan needs to write its result file. */
+interface HeldRun { repoRoot: string; event: HarnessEvent; client: string | null; session: string | null; scope: Scope; started: string; t0: number; now: () => Date; blockOn: BlockOn[] }
+
+/**
+ * A push held before the secret scan ran: the command does not say what it pushes (push-unknown),
+ * or git could not work out the range (secrets-scan-failed, with git's own reason). The verdict
+ * names the cause, and a result file records it, so the dashboard shows the held push too.
+ */
+function holdPush(v: HarnessVerdict, why: 'push-unknown' | 'secrets-scan-failed', reason: string, h: HeldRun): HarnessVerdict {
+  v.warnings.push(why === 'push-unknown' ? `push held: ${reason}` : `push held, secret scan could not run: ${reason}`);
+  v.verdict = 'stop';
+  v.human_why = why;
+  v.human_needed = true;
+  if (why === 'secrets-scan-failed') v.scan_error = reason;
+  v.next_action = nextAction(v);
+  v.reasons = reasons(v);
+  const result = makeResult({
+    kind: 'agent-harness', hook: 'agent', status: 'error', tool: 'none',
+    branch: gitIn(h.repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout || null,
+    started_at: h.started, finished_at: h.now().toISOString(), reason: v.warnings.join('; ').slice(0, 2000),
+    harness: {
+      client: h.client, event: h.event, session: h.session, verdict: v.verdict, round: v.round, max_rounds: v.max_rounds, scope: h.scope,
+      secrets: 0, dropped_out_of_scope: 0, cached: false, human_needed: true, human_why: why, fail_open: false, secrets_scanned: false,
+      block_on: h.blockOn, blocking_findings: 0, nonblocking_findings: 0, wall_s: Math.round((Date.now() - h.t0) / 100) / 10, cost_usd: null,
+    },
+  });
+  const written = safeWrite(h.repoRoot, result);
+  if (written) {
+    const rel = relative(h.repoRoot, written);
+    v.result_path = rel.startsWith('..') ? written : rel;
+  }
+  return v;
+}
+
 /**
  * Runs one review. Throws only on an internal error (the CLI turns that into
  * exit 1, adapters into "no decision").
@@ -752,7 +814,13 @@ export function runHarnessReview(opts: HarnessOptions): HarnessVerdict {
   }
   if (maxRounds < 1) maxRounds = 1;
   const scope: Scope = opts.scope ?? (session && opts.mode !== 'since' ? 'new-lines' : 'branch');
-  const head = revParse(opts.repoRoot, 'HEAD^{commit}');
+  const headOut = gitIn(opts.repoRoot, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+  const head = headOut.ok && headOut.stdout ? headOut.stdout : null;
+  // A HEAD git could not read is not "no commit yet": at a push, hold it (fail closed).
+  if (!head && headOut.broken && opts.event === 'pre-push') {
+    const v = emptyVerdict({ session, scope, maxRounds: 1, blockOn: cfg.block_on, warnings });
+    return holdPush(v, 'secrets-scan-failed', `git could not read HEAD (${headOut.broken})`, { repoRoot: opts.repoRoot, event: 'pre-push', client: opts.client ?? null, session, scope, started: now().toISOString(), t0: Date.now(), now, blockOn: cfg.block_on });
+  }
   if (!head) {
     warnings.push('no commit yet (no HEAD): nothing to diff, no review');
     const v = emptyVerdict({ session, scope, maxRounds: session ? maxRounds : 1, blockOn: cfg.block_on, warnings });
@@ -768,18 +836,18 @@ export function runHarnessReview(opts: HarnessOptions): HarnessVerdict {
   ensureHarnessDir(r.repoRoot);
   cleanupState(r.repoRoot, cfg.state_ttl_days);
 
-  const resolved = resolveDiffs(r);
-  const v = emptyVerdict({ session, scope: r.scope, maxRounds: session ? maxRounds : 1, blockOn: cfg.block_on, warnings });
-  if ('unknown' in resolved) {
-    // Fail closed at push, as for a secret scan with no verdict: what leaves the machine is not known.
-    warnings.push(`push held: ${resolved.unknown}`);
-    v.verdict = 'stop';
-    v.human_why = 'push-unknown';
-    v.human_needed = true;
-    v.next_action = nextAction(v);
-    v.reasons = reasons(v);
-    return v;
+  let resolved: ReturnType<typeof resolveDiffs>;
+  try {
+    resolved = resolveDiffs(r);
+  } catch (e: any) { // any: an fs or git error; at a push only its message is kept
+    if (r.event !== 'pre-push') throw e;
+    resolved = { failed: String(e?.message || e) };
   }
+  const v = emptyVerdict({ session, scope: r.scope, maxRounds: session ? maxRounds : 1, blockOn: cfg.block_on, warnings });
+  const held = { repoRoot: r.repoRoot, event: r.event, client: opts.client ?? null, session, scope: r.scope, started: r.started, t0: r.t0, now, blockOn: cfg.block_on };
+  // Fail closed at push, as for a secret scan with no verdict: what leaves the machine is not known.
+  if ('unknown' in resolved) return holdPush(v, 'push-unknown', resolved.unknown, held);
+  if ('failed' in resolved) return holdPush(v, 'secrets-scan-failed', resolved.failed, held);
   const d = resolved;
   v.diff = { files: d.diff.files.length, added_lines: d.diff.addedLines, hash: null, cached: false };
   if (!d.diff.files.length) {
