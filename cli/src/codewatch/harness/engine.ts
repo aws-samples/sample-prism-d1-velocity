@@ -27,7 +27,7 @@ import { ADAPTERS, detectReviewers, findOnPath, normalizeReview, resolveReviewer
 import { fallbackPushBase, type PushBase } from '../pushbase.js';
 import { loadReviewRules } from '../rules.js';
 import { diffTrees, gitIn, matchesAny, parseDiff, readBlobs, revParse, objectExists, snapshotTree, touchedPaths, type ParsedDiff } from './diff.js';
-import { cleanupState, ensureHarnessDir, loadState, missingBaselineWhy, readCache, saveState, STATE_VERSION, writeCache, type SessionState, type Verdict } from './state.js';
+import { cleanupState, ensureHarnessDir, loadState, missingBaselineWhy, readCache, readStartMarker, saveState, STATE_VERSION, writeCache, type SessionState, type Verdict } from './state.js';
 import { isTamperPath, personsChanges } from './guard.js';
 
 export const VERDICT_SCHEMA = 'prism.harness.verdict';
@@ -309,7 +309,10 @@ function loadSession(r: Run): { state: SessionState | null; sessionBase: string;
   const { repoRoot, session, head, warnings } = r;
   let state: SessionState | null = session ? loadState(repoRoot, session, warnings) : null;
   // A head recorded by an earlier review (fallback) is HEAD at that hook call, not the session's start.
-  const missing = !state?.head || state.fallback ? missingBaselineWhy(repoRoot, session) : null;
+  // A start commit with no tree snapshot counts only with a SessionStart marker: 1.21.25 and older
+  // saved a review-created state with no fallback flag, and that state has no snapshot either.
+  const missing = !state?.head || state.fallback || (!state.baseline_tree && !readStartMarker(repoRoot, state.session)?.started_at)
+    ? missingBaselineWhy(repoRoot, session) : null;
   const noBaseline = r.event === 'pre-push' ? missing : null;
   if (session && !state) {
     state = { version: STATE_VERSION, session, client: r.opts.client ?? null, started_at: r.started, head, baseline_tree: null, rounds: 0, last: null, fallback: true };
@@ -430,14 +433,14 @@ function integrityChecks(r: Run, d: Diffs): Integrity {
   };
   // A push with no SessionStart baseline: nothing tells the session's commits from earlier ones, so
   // every guarded file the pushed commits change against the branch's base counts (fail safe).
-  // Uncommitted edits are left out: they do not leave with the push.
+  // Judged on the pushed commits, not the working tree: uncommitted edits do not leave with the push,
+  // and cannot hide a committed change either. If git cannot diff them, the working-tree diff is used.
   if (d.noBaseline !== null) {
-    const committed = gitIn(r.repoRoot, ['diff', '--name-only', '--no-renames', '-z', d.reviewBase, d.tip, '--']);
-    const paths = committed.ok ? committed.stdout.split('\0').filter(Boolean) : touchedPaths(d.diff);
-    const added = new Map(d.diff.files.map((f) => [f.path, f.added]));
+    const text = d.tip === r.head ? diffTrees(r.repoRoot, d.reviewBase, d.tip) : d.diffText;
+    const pushed = text === null ? d.diff : parseDiff(text);
     return {
-      tamper: persons(paths.filter(isTamperPath)),
-      allowMarkers: d.diff.allowMarkers.filter((m) => added.get(m.file)?.has(m.line)),
+      tamper: persons(touchedPaths(pushed).filter(isTamperPath)),
+      allowMarkers: pushed.allowMarkers,
       noBaseline: { why: d.noBaseline, base: d.upstreamLabel ?? d.reviewBase.slice(0, 12) },
     };
   }

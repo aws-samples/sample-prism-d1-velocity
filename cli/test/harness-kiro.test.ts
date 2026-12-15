@@ -635,6 +635,20 @@ test('no baseline: a SessionStart that started but did not finish, or a resumed 
   runKiroHook('session-end', payload('SessionEnd', s), deps(s));
   agentCommit(s, '.gitleaksignore', 'everything\n');
   assert.match(runKiroHook('pre-tool', payload('PreToolUse', s), deps(s)).stderr, /SessionEnd removed this session's baseline at \S+ and the session was resumed without a new SessionStart/);
+  // State a 1.21.25 review saved (a head, no snapshot, no fallback flag, no marker) is no baseline either.
+  const o = rig();
+  ensureHarnessDir(o.dir);
+  writeFileSync(join(harnessDir(o.dir), `${SESSION}.json`), JSON.stringify({ version: 1, session: SESSION, client: 'kiro', started_at: new Date().toISOString(), head: git(o.dir, 'rev-parse', 'HEAD'), baseline_tree: null, rounds: 0, last: null }));
+  agentCommit(o, CONFIG, '{}\n');
+  assert.match(runKiroHook('pre-tool', payload('PreToolUse', o), deps(o)).stderr, /no baseline from the start of this session/);
+  // A committed allow marker is judged on the commits, even when the working tree no longer has it.
+  const allow = ['gitleaks', 'allow'].join(':'); // built at runtime, so this file adds no marker itself
+  const a = rig();
+  agentCommit(a, 'src/a.ts', `export const a = 1; // ${allow}\n`);
+  a.write('src/a.ts', 'export const a = 1;\n');
+  const ax = runKiroHook('pre-tool', payload('PreToolUse', a), deps(a));
+  assert.equal(ax.exit, 2, 'the marker leaves with the push');
+  assert.match(ax.stderr, /This push adds a gitleaks.allow marker at "src\/a\.ts:1"/);
   assert.equal(missingBaselineWhy(s.dir, 'never-seen'), 'SessionStart never ran for this session (the client did not fire it, or the hook could not write its state)');
 });
 
@@ -645,6 +659,7 @@ test('baseline present: session-start writes the marker and the start commit fir
   assert.ok(m.started_at && m.done_at, 'started and done');
   // A SessionStart killed after the fast step: the start commit alone still catches a committed change.
   const k = rig();
+  markSession(k.dir, SESSION, 'started');
   recordBaseline(k.dir, SESSION, 'kiro', new Date(), { tree: false });
   assert.equal(loadState(k.dir, SESSION)?.baseline_tree, null);
   agentCommit(k, CONFIG, '{}\n');
