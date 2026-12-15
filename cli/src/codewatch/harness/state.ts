@@ -35,6 +35,11 @@ export interface SessionState {
   baseline_tree: string | null;
   rounds: number;
   last: LastRun | null;
+  /**
+   * True when no SessionStart recorded this state: a review created it, and `head` is HEAD at that
+   * first hook call. A push check never takes such a head as the session's start (engine.ts).
+   */
+  fallback?: true;
 }
 
 /** A client's session id reduced to `[A-Za-z0-9_-]{1,100}`, or null when nothing is left. */
@@ -146,6 +151,7 @@ export function loadState(repoRoot: string, session: string, warnings: string[] 
     baseline_tree: str(v.baseline_tree, SHA),
     rounds: Number.isInteger(v.rounds) && v.rounds >= 0 && v.rounds <= 100 ? v.rounds : 0,
     last,
+    ...(v.fallback === true ? { fallback: true as const } : {}),
   };
 }
 
@@ -159,21 +165,66 @@ export function deleteState(repoRoot: string, session: string): void {
 }
 
 /**
- * SessionStart: snapshot the working tree as this session's baseline. A
- * session that already has a baseline (resume, clear, compact) keeps it, so
- * the agent's earlier edits stay attributed to it.
+ * SessionStart: record this session's baseline. `tree: false` records only the start commit (one
+ * rev-parse), so a SessionStart killed at its hook timeout still leaves the start commit for the
+ * push check; the default then adds the working-tree snapshot. A session that already has a
+ * baseline (resume, clear, compact) keeps it, so the agent's earlier edits stay attributed to it.
  */
-export function recordBaseline(repoRoot: string, session: string, client: string | null, now = new Date()): SessionState {
+export function recordBaseline(repoRoot: string, session: string, client: string | null, now = new Date(), opts: { tree?: boolean } = {}): SessionState {
   const warnings: string[] = [];
   const existing = loadState(repoRoot, session, warnings);
-  if (existing?.baseline_tree) return existing;
+  const real = existing && !existing.fallback ? existing : null;
+  if (real?.baseline_tree || (opts.tree === false && real?.head)) return real;
   ensureHarnessDir(repoRoot);
   const s: SessionState = {
-    version: STATE_VERSION, session, client, started_at: now.toISOString(),
-    head: revParse(repoRoot, 'HEAD^{commit}'), baseline_tree: snapshotTree(repoRoot), rounds: existing?.rounds ?? 0, last: existing?.last ?? null,
+    version: STATE_VERSION, session, client, started_at: real?.started_at ?? now.toISOString(),
+    head: real?.head ?? revParse(repoRoot, 'HEAD^{commit}'), baseline_tree: opts.tree === false ? null : snapshotTree(repoRoot),
+    rounds: existing?.rounds ?? 0, last: existing?.last ?? null,
   };
   saveState(repoRoot, s);
   return s;
+}
+
+// ------------------------------------------------------------ SessionStart marker
+
+/**
+ * `<session>.start.json`: when SessionStart began (written first, before any slow step), when it
+ * finished, and when SessionEnd removed the state. A push check without a baseline reads it to say
+ * which of "never ran", "started but did not finish" and "ended, then resumed" happened.
+ */
+export interface StartMarker { pid: number; started_at: string; done_at: string | null; ended_at: string | null }
+
+const markerPath = (repoRoot: string, session: string) => join(harnessDir(repoRoot), `${session}.start.json`);
+
+export function readStartMarker(repoRoot: string, session: string): StartMarker | null {
+  let v: any; // any: untrusted JSON, every field is checked below
+  try { v = JSON.parse(readFileSync(markerPath(repoRoot, session), 'utf8')); } catch { return null; }
+  if (!v || typeof v.started_at !== 'string') return null;
+  const t = (x: unknown) => (typeof x === 'string' ? x : null);
+  return { pid: Number.isInteger(v.pid) ? v.pid : 0, started_at: v.started_at, done_at: t(v.done_at), ended_at: t(v.ended_at) };
+}
+
+/** Updates the marker for one SessionStart / SessionEnd step. Never throws: a marker only explains. */
+export function markSession(repoRoot: string, session: string, step: 'started' | 'done' | 'ended', now = new Date()): void {
+  try {
+    ensureHarnessDir(repoRoot);
+    const at = now.toISOString();
+    const prev = readStartMarker(repoRoot, session);
+    const m: StartMarker = step === 'started'
+      ? { pid: process.pid, started_at: at, done_at: null, ended_at: null }
+      : prev ? { ...prev, [step === 'done' ? 'done_at' : 'ended_at']: at } : { pid: 0, started_at: '', done_at: null, ended_at: step === 'ended' ? at : null };
+    atomicWrite(markerPath(repoRoot, session), m);
+  } catch { /* the diagnosis then reads "never ran" */ }
+}
+
+/** Why a session has no baseline, in one clause, from its SessionStart marker. */
+export function missingBaselineWhy(repoRoot: string, session: string | null): string {
+  if (!session) return 'the hook input carried no session id, so no SessionStart baseline can belong to this session';
+  const m = readStartMarker(repoRoot, session);
+  if (m?.ended_at) return `SessionEnd removed this session's baseline at ${m.ended_at} and the session was resumed without a new SessionStart (Kiro CLI does not run SessionStart on --resume)`;
+  if (!m || !m.started_at) return 'SessionStart never ran for this session (the client did not fire it, or the hook could not write its state)';
+  if (!m.done_at) return `SessionStart started at ${m.started_at} (pid ${m.pid}) but did not finish, most likely killed at its hook timeout`;
+  return `SessionStart finished at ${m.done_at}, but this session's baseline is missing`;
 }
 
 /** Deletes state older than `ttlDays`, keeps at most MAX_STATE_FILES, and drops cache entries older than a day. */

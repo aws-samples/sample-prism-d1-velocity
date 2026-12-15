@@ -13,8 +13,8 @@ import { basename, dirname, join, resolve as resolvePath, sep as pathSep } from 
 import { readHarnessConfig } from '../config.js';
 import { gitIn } from './diff.js';
 import { HARNESS_CHILD_ENV, runHarnessReview, type HarnessOptions, type HarnessVerdict, type PushTarget } from './engine.js';
-import { deleteGuard, guardEvent, recordWindow } from './guard.js';
-import { deleteState, harnessDir, loadState, recordBaseline, sanitizeSession } from './state.js';
+import { recordWindow, sessionEnd, sessionStart } from './guard.js';
+import { harnessDir, loadState, sanitizeSession } from './state.js';
 
 /** pre-tool / post-tool run around every file-writing tool and Bash call (D6); they record tool windows only. */
 export const CLAUDE_EVENTS = ['session-start', 'pre-tool', 'post-tool', 'stop', 'pre-push', 'bash-guard', 'session-end'] as const;
@@ -559,11 +559,11 @@ export function runClaudeHook(event: ClaudeEvent, stdin: string, deps: ClaudeHoo
       return '';
     }
     if (event === 'session-start') {
-      if (session) { recordBaseline(repoRoot, session, 'claude'); guardEvent(repoRoot, session, 'start'); }
+      if (session) sessionStart(repoRoot, session, 'claude');
       return '';
     }
     if (event === 'session-end') {
-      if (session) { deleteState(repoRoot, session); deleteGuard(repoRoot, session); }
+      if (session) sessionEnd(repoRoot, session);
       return '';
     }
     const cfg = readHarnessConfig(repoRoot);

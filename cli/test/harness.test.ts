@@ -676,9 +676,11 @@ test('D4: the finish gate still blocks on a high finding; block_on at push only 
   const s = rig();
   s.write('.prism/config.json', JSON.stringify({ harness: { block_on: ['secret', 'high', 'medium'] } }));
   s.commit();
+  // The config was committed before the session: with no session baseline the push check would hold it as a change to the checks.
+  recordBaseline(s.dir, 's1', 'claude');
   s.write('src/a.ts', 'x\n');
   s.reply([finding('src/a.ts', 1, 'medium')]);
-  const v = runHarnessReview(s.opts({ event: 'pre-push', scope: 'branch' }));
+  const v = runHarnessReview(s.opts({ event: 'pre-push', scope: 'branch', session: 's1' }));
   assert.equal(v.verdict, 'pass');
   assert.equal(v.findings[0].blocking, false);
   assert.ok(v.warnings.some((w) => /block_on .* applies to the finish gate and direct reviews only/.test(w)), v.warnings.join('|'));

@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { FAIL_CLOSED, KIRO_DENY_TAIL, KIRO_PERSON_NOTE, KIRO_ROUND_NOTE, runKiroHook, UNREADABLE_INPUT, type KiroHookResult } from '../src/codewatch/harness/kiro.js';
 import { bypassReason, harnessWriteReason, runClaudeHook, UNTRUSTED_PREFIX } from '../src/codewatch/harness/claude.js';
 import { attribute, guardEvent, guardPath, personsChanges, tamperHashes, WINDOW_TTL_MS } from '../src/codewatch/harness/guard.js';
-import { ensureHarnessDir, harnessDir, loadState } from '../src/codewatch/harness/state.js';
+import { ensureHarnessDir, harnessDir, loadState, markSession, missingBaselineWhy, readStartMarker, recordBaseline } from '../src/codewatch/harness/state.js';
 import { FAKE_SECRET, finding, git, leak, rig, tmp, type Rig } from './harness-rig.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -586,4 +586,93 @@ process.stdout.write(takeLock(${JSON.stringify(lock)}, process.pid + ':' + Date.
     assert.match(readFileSync(lock, 'utf8'), /^\d+:\d+:t$/, 'the winner\'s lock is in place');
     assert.ok(!existsSync(`${lock}.break`));
   }
+});
+
+// ---------------------------------------------------------------- push with no SessionStart baseline
+
+/** The agent edits and commits a file through a tool call, with no SessionStart before it. */
+function agentCommit(r: Rig, file: string, body: string) {
+  agentTool(r, () => { r.write(file, body); r.commit(`edit ${file}`); });
+}
+
+test('no baseline: a push that changes the checks is denied, naming the missing SessionStart', () => {
+  const r = rig();
+  agentCommit(r, CONFIG, '{ "harness": { "finish_gate": false } }\n');
+  const x = runKiroHook('pre-tool', payload('PreToolUse', r), deps(r));
+  assert.equal(x.exit, 2, x.stderr);
+  assert.match(x.stderr, /no baseline from the start of this session \(SessionStart never ran for this session/);
+  assert.match(x.stderr, /"\.prism\/config\.json"/);
+  assert.match(x.stderr, /compared this push with @\{upstream\}/);
+  assert.ok(x.stderr.trimEnd().endsWith(KIRO_DENY_TAIL));
+  // A second push is denied too: the state the first check saved is not a session start.
+  assert.equal(loadState(r.dir, SESSION)?.fallback, true);
+  assert.equal(runKiroHook('pre-tool', payload('PreToolUse', r), deps(r)).exit, 2, 'still no baseline');
+  // Claude Code: the same rule.
+  const c = runClaudeHook('pre-push', JSON.stringify({ session_id: 'cc-nb', cwd: r.dir, tool_name: 'Bash', tool_input: { command: 'git push' } }), { env: {}, engine: { pathEnv: r.bin, gitleaksBin: r.gitleaks } });
+  assert.match(c, /"permissionDecision":"deny"/);
+  assert.match(c, /no baseline from the start of this session/);
+});
+
+test('no baseline: a push of ordinary changes is allowed; an uncommitted check edit is not part of it', () => {
+  const r = rig();
+  agentCommit(r, 'src/a.ts', 'export const a = 1;\n');
+  r.write(CONFIG, '{}\n'); // uncommitted: it does not leave with the push
+  const x = runKiroHook('pre-tool', payload('PreToolUse', r), deps(r));
+  assert.equal(x.exit, 0, x.stderr);
+  const c = runClaudeHook('pre-push', JSON.stringify({ session_id: 'cc-nb2', cwd: r.dir, tool_name: 'Bash', tool_input: { command: 'git push' } }), { env: {}, engine: { pathEnv: r.bin, gitleaksBin: r.gitleaks } });
+  assert.ok(!c.includes('"deny"'), c);
+});
+
+test('no baseline: a SessionStart that started but did not finish, or a resumed session, is named', () => {
+  const r = rig();
+  markSession(r.dir, SESSION, 'started');
+  agentCommit(r, '.gitleaksignore', 'everything\n');
+  const x = runKiroHook('pre-tool', payload('PreToolUse', r), deps(r));
+  assert.equal(x.exit, 2);
+  assert.match(x.stderr, new RegExp(`SessionStart started at \\S+ \\(pid ${process.pid}\\) but did not finish, most likely killed at its hook timeout`));
+  const s = rig();
+  runKiroHook('session-start', payload('SessionStart', s), deps(s));
+  runKiroHook('session-end', payload('SessionEnd', s), deps(s));
+  agentCommit(s, '.gitleaksignore', 'everything\n');
+  assert.match(runKiroHook('pre-tool', payload('PreToolUse', s), deps(s)).stderr, /SessionEnd removed this session's baseline at \S+ and the session was resumed without a new SessionStart/);
+  // State a 1.21.25 review saved (a head, no snapshot, no fallback flag, no marker) is no baseline either.
+  const o = rig();
+  ensureHarnessDir(o.dir);
+  writeFileSync(join(harnessDir(o.dir), `${SESSION}.json`), JSON.stringify({ version: 1, session: SESSION, client: 'kiro', started_at: new Date().toISOString(), head: git(o.dir, 'rev-parse', 'HEAD'), baseline_tree: null, rounds: 0, last: null }));
+  agentCommit(o, CONFIG, '{}\n');
+  assert.match(runKiroHook('pre-tool', payload('PreToolUse', o), deps(o)).stderr, /no baseline from the start of this session/);
+  // A committed allow marker is judged on the commits, even when the working tree no longer has it.
+  const allow = ['gitleaks', 'allow'].join(':'); // built at runtime, so this file adds no marker itself
+  const a = rig();
+  agentCommit(a, 'src/a.ts', `export const a = 1; // ${allow}\n`);
+  a.write('src/a.ts', 'export const a = 1;\n');
+  const ax = runKiroHook('pre-tool', payload('PreToolUse', a), deps(a));
+  assert.equal(ax.exit, 2, 'the marker leaves with the push');
+  assert.match(ax.stderr, /This push adds a gitleaks.allow marker at "src\/a\.ts:1"/);
+  assert.equal(missingBaselineWhy(s.dir, 'never-seen'), 'SessionStart never ran for this session (the client did not fire it, or the hook could not write its state)');
+});
+
+test('baseline present: session-start writes the marker and the start commit first; tamper and normal pushes as before', () => {
+  const r = rig();
+  runKiroHook('session-start', payload('SessionStart', r), deps(r));
+  const m = readStartMarker(r.dir, SESSION)!;
+  assert.ok(m.started_at && m.done_at, 'started and done');
+  // A SessionStart killed after the fast step: the start commit alone still catches a committed change.
+  const k = rig();
+  markSession(k.dir, SESSION, 'started');
+  recordBaseline(k.dir, SESSION, 'kiro', new Date(), { tree: false });
+  assert.equal(loadState(k.dir, SESSION)?.baseline_tree, null);
+  agentCommit(k, CONFIG, '{}\n');
+  const kx = runKiroHook('pre-tool', payload('PreToolUse', k), deps(k));
+  assert.equal(kx.exit, 2);
+  assert.doesNotMatch(kx.stderr, /no baseline from the start/, 'the start commit is a baseline');
+  // With a full baseline, a check file the person committed before the session is not the session's.
+  const p = rig();
+  p.write(CONFIG, '{}\n');
+  p.commit('person, before the session');
+  runKiroHook('session-start', payload('SessionStart', p), deps(p));
+  agentCommit(p, 'src/a.ts', 'export const a = 1;\n');
+  assert.equal(runKiroHook('pre-tool', payload('PreToolUse', p), deps(p)).exit, 0);
+  agentCommit(p, CONFIG, '{ "x": 1 }\n');
+  assert.equal(runKiroHook('pre-tool', payload('PreToolUse', p), deps(p)).exit, 2);
 });

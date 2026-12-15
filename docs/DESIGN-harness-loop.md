@@ -291,7 +291,15 @@ Edge cases:
 
 - **No baseline** (hook not installed at start, or the client has no session-start event): use
   `head` from the first hook call if one exists, else `HEAD`, and add a warning. Uncommitted work
-  from before the session then counts as session work.
+  from before the session then counts as session work. At a push (since 1.21.26) such a head is not
+  taken as the session's start: every guarded file the pushed commits change against the branch's
+  base (upstream, else the fallback chain, down to the empty tree) is tamper, so the push is denied
+  and the reason says the baseline is missing and why. A push without guarded-file changes goes
+  ahead. The SessionStart hook writes `<session>.start.json` first (`started_at`, `pid`), then
+  the start commit, the guarded-file hashes and only then the tree snapshot, and finally
+  `done_at`; SessionEnd adds `ended_at`. The deny names one of: never ran, started but did not
+  finish (likely killed at its 15 s timeout), or ended and then resumed. kiro-cli 3.10.3 runs no
+  SessionStart on `--resume`, while SessionEnd at the end of the earlier run deleted the state.
 - **Agent commits during the session**: still covered, because the diff is tree-to-tree, not
   index-based.
 - **Baseline tree pruned** by `git gc` (unreferenced objects survive about two weeks by default):

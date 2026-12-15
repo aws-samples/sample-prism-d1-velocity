@@ -29,7 +29,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { type Dirent, linkSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ensureHarnessDir, harnessDir } from './state.js';
+import { deleteState, ensureHarnessDir, harnessDir, markSession, recordBaseline } from './state.js';
 
 /** Paths whose change during a session ends the loop (section 6.2). PRISM's own output
  * (`.prism/results/**`, and the harness state, which lives in the git directory) never appears
@@ -355,4 +355,25 @@ export function personsChanges(repoRoot: string, session: string, paths: string[
 export function deleteGuard(repoRoot: string, session: string): void {
   rmSync(guardPath(repoRoot, session), { force: true });
   takeTaints(repoRoot, session);
+}
+
+/**
+ * The SessionStart hook, cheapest step first, so a client that kills it at its timeout (15 s)
+ * still leaves what the push check needs: the marker, then the start commit (one rev-parse), then
+ * the guarded files' hashes, and only then the working-tree snapshot (`git add -A` into a temp
+ * index, the one step that grows with the repository). Errors are thrown to the adapter.
+ */
+export function sessionStart(repoRoot: string, session: string, client: string): void {
+  markSession(repoRoot, session, 'started');
+  recordBaseline(repoRoot, session, client, new Date(), { tree: false });
+  guardEvent(repoRoot, session, 'start');
+  recordBaseline(repoRoot, session, client);
+  markSession(repoRoot, session, 'done');
+}
+
+/** The SessionEnd hook: drops the state and guard, and notes the end so a resumed session can say why it has no baseline. */
+export function sessionEnd(repoRoot: string, session: string): void {
+  deleteState(repoRoot, session);
+  deleteGuard(repoRoot, session);
+  markSession(repoRoot, session, 'ended');
 }
