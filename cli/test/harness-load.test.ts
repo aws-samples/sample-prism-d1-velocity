@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path';
 
 import { DEADLINE_RESERVE_MS, runHarnessReview, type HarnessOptions } from '../src/codewatch/harness/engine.js';
 import { runKiroHook } from '../src/codewatch/harness/kiro.js';
+import { runClaudeHook } from '../src/codewatch/harness/claude.js';
 import { readRepoResults } from '../src/codewatch/result-store.js';
 import { makeResult, writeResultToDir } from '../src/codewatch/results.js';
 import { probeGitleaks } from '../src/codewatch/gitleaks.js';
@@ -125,6 +126,26 @@ test('load: the Kiro hook denies a push with the real cause when git fails mid-c
   const out = withBrokenGit(' merge-base ', () => runKiroHook('pre-push', input, { env: {}, engine: { pathEnv: r.bin, gitleaksBin: r.gitleaks } }));
   assert.equal(out.exit, 2);
   assert.match(out.stderr, /The secret scan could not run: git could not work out which commits this push sends \(git merge-base was killed by SIGKILL\)/);
+});
+
+test('load: a git that cannot fork while finding the repository holds a push (Claude Code and Kiro); no repository still is not one', () => {
+  const r = pushRig();
+  const bin = join(tmp('gitwrap'), 'bin');
+  exe(join(bin, 'git'), `case " $* " in *" --show-toplevel "*) echo 'fatal: unable to fork' >&2; exit 128;; esac\nexec '${REAL_GIT}' "$@"`);
+  const old = process.env.PATH;
+  process.env.PATH = `${bin}:${old}`;
+  try {
+    const claudeIn = JSON.stringify({ session_id: 's1', cwd: r.dir, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push origin main' } });
+    const out = JSON.parse(runClaudeHook('pre-push', claudeIn, { env: {}, engine: { pathEnv: r.bin, gitleaksBin: r.gitleaks } }));
+    assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+    assert.match(out.hookSpecificOutput.permissionDecisionReason, /the secret scan could not run: git rev-parse exited 128: fatal: unable to fork/);
+    const kiroIn = JSON.stringify({ session_id: 's1', cwd: join(r.dir, 'src'), hook_event_name: 'preToolUse', tool_name: 'execute_bash', tool_input: { command: 'git push origin main' } });
+    const k = runKiroHook('pre-push', kiroIn, { env: {}, engine: { pathEnv: r.bin, gitleaksBin: r.gitleaks } });
+    assert.equal(k.exit, 2);
+    assert.match(k.stderr, /the secret scan could not run: git rev-parse exited 128: fatal: unable to fork/);
+  } finally { process.env.PATH = old; }
+  const outside = JSON.stringify({ session_id: 's1', cwd: tmp('norepo'), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push origin main' } });
+  assert.equal(runClaudeHook('pre-push', outside, { env: {}, engine: { pathEnv: r.bin, gitleaksBin: r.gitleaks } }), '', 'outside a repository Claude Code is not held, as before');
 });
 
 test('retryTransient: retries a start that failed with EAGAIN, not one that failed with ENOENT', () => {

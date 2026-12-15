@@ -29,7 +29,7 @@ import { readFileSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { readHarnessConfig } from '../config.js';
 import { gitIn } from './diff.js';
-import { agentText, bypassReason, capBytes, clip, finishGateOn, harnessWriteReason, HOOK_BUDGET_MS, isGitPush, MAX_FINDING_CHARS, MAX_REASON_BYTES, noticeOnce, oneLine, parsePushTarget, personText, pushGateOn } from './claude.js';
+import { agentText, bypassReason, capBytes, clip, finishGateOn, harnessWriteReason, HOOK_BUDGET_MS, isGitPush, MAX_FINDING_CHARS, MAX_REASON_BYTES, NO_REPO, noticeOnce, oneLine, parsePushTarget, personText, pushGateOn } from './claude.js';
 import { HARNESS_CHILD_ENV, runHarnessReview, type HarnessOptions, type HarnessVerdict } from './engine.js';
 import { recordWindow, sessionEnd, sessionStart } from './guard.js';
 import { ensureHarnessDir, harnessDir, loadState, sanitizeSession } from './state.js';
@@ -133,8 +133,8 @@ const rootFailures = new Map<string, string>();
 function rootOf(dir: string): string | null {
   if (!roots.has(dir) && !rootFailures.has(dir)) {
     const top = gitIn(dir, ['rev-parse', '--show-toplevel']);
-    // A git that ran says `fatal:` outside a repository; one that could not start says nothing.
-    if (top.broken && !/^fatal:/m.test(top.stderr)) rootFailures.set(dir, top.broken);
+    // Only git's own "not a git repository" means no repository; any other failure is git's reason.
+    if (top.broken && !NO_REPO.test(top.stderr)) rootFailures.set(dir, top.broken);
     else roots.set(dir, top.ok && top.stdout ? top.stdout : null);
   }
   return roots.get(dir) ?? null;
