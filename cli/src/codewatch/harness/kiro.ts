@@ -31,8 +31,8 @@ import { readHarnessConfig } from '../config.js';
 import { gitIn } from './diff.js';
 import { agentText, bypassReason, capBytes, clip, finishGateOn, harnessWriteReason, HOOK_BUDGET_MS, isGitPush, MAX_FINDING_CHARS, MAX_REASON_BYTES, noticeOnce, oneLine, parsePushTarget, personText, pushGateOn } from './claude.js';
 import { HARNESS_CHILD_ENV, runHarnessReview, type HarnessOptions, type HarnessVerdict } from './engine.js';
-import { deleteGuard, guardEvent, recordWindow } from './guard.js';
-import { deleteState, ensureHarnessDir, harnessDir, loadState, recordBaseline, sanitizeSession } from './state.js';
+import { recordWindow, sessionEnd, sessionStart } from './guard.js';
+import { ensureHarnessDir, harnessDir, loadState, sanitizeSession } from './state.js';
 
 /** pre-tool / post-tool run around every agent tool (D6); pre-push is pre-tool's older name (1.12.0 hook files). */
 export const KIRO_EVENTS = ['session-start', 'pre-tool', 'post-tool', 'pre-push', 'stop', 'session-end'] as const;
@@ -272,11 +272,11 @@ export function runKiroHook(event: KiroEvent, stdin: string | null, deps: KiroHo
     const repoRoot = event === 'stop' ? null : repoOf(input);
     const session = sanitizeSession(input.session_id);
     if (event === 'session-start') {
-      if (repoRoot && session) { recordBaseline(repoRoot, session, 'kiro'); guardEvent(repoRoot, session, 'start'); }
+      if (repoRoot && session) sessionStart(repoRoot, session, 'kiro');
       return ok();
     }
     if (event === 'session-end') {
-      if (repoRoot && session) { deleteState(repoRoot, session); clearPushNotice(repoRoot, session); deleteGuard(repoRoot, session); }
+      if (repoRoot && session) { sessionEnd(repoRoot, session); clearPushNotice(repoRoot, session); }
       return ok();
     }
     return stop(input, deps, env);

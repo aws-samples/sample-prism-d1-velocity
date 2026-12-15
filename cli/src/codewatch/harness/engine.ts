@@ -27,7 +27,7 @@ import { ADAPTERS, detectReviewers, findOnPath, normalizeReview, resolveReviewer
 import { fallbackPushBase, type PushBase } from '../pushbase.js';
 import { loadReviewRules } from '../rules.js';
 import { diffTrees, gitIn, matchesAny, parseDiff, readBlobs, revParse, objectExists, snapshotTree, touchedPaths, type ParsedDiff } from './diff.js';
-import { cleanupState, ensureHarnessDir, loadState, readCache, saveState, STATE_VERSION, writeCache, type SessionState, type Verdict } from './state.js';
+import { cleanupState, ensureHarnessDir, loadState, missingBaselineWhy, readCache, saveState, STATE_VERSION, writeCache, type SessionState, type Verdict } from './state.js';
 import { isTamperPath, personsChanges } from './guard.js';
 
 export const VERDICT_SCHEMA = 'prism.harness.verdict';
@@ -192,6 +192,9 @@ function tamperAction(integ: Integrity, session: boolean): string {
   const parts: string[] = [];
   if (integ.tamper.length) parts.push(`${session ? 'This session changed' : 'This change edits'} PRISM, secret-scan or hook configuration: ${listFive(integ.tamper.map(quotePath))}.`);
   if (integ.allowMarkers.length) parts.push(`${session ? 'This session added' : 'This change adds'} a gitleaks:allow marker at ${listFive(integ.allowMarkers.map((m) => quotePath(`${m.file}:${m.line}`)))}.`);
+  if (integ.noBaseline) {
+    return `Stop. PRISM has no baseline from the start of this session (${integ.noBaseline.why}), so it compared this push with ${integ.noBaseline.base} instead. ${parts.join(' ').replace(/^This session (changed|added)/, (_m, w) => (w === 'changed' ? 'This push changes' : 'This push adds'))} PRISM cannot tell whether you or the person made that change, so the push is held. Tell the person which of these files you changed and why; if the change is theirs, they can push from their own terminal. Do not undo or repeat the change to get past the check.`;
+  }
   return `Stop. ${parts.join(' ')} Tell the person what you changed there and why; do not undo or repeat the change to get past the check.`;
 }
 
@@ -279,9 +282,14 @@ interface Diffs {
   sessionDiff: ParsedDiff;
   /** HEAD shares no history with the session's start commit (or that commit is gone): the run is reviewed against the branch's base and tamper is judged on that diff. */
   rewritten: boolean;
+  /**
+   * At a push: why this session has no baseline from SessionStart (null when it has one). The
+   * tamper check then judges the push range against the branch's base instead (integrityChecks).
+   */
+  noBaseline: string | null;
 }
 
-interface Integrity { tamper: string[]; allowMarkers: ParsedDiff['allowMarkers'] }
+interface Integrity { tamper: string[]; allowMarkers: ParsedDiff['allowMarkers']; noBaseline?: { why: string; base: string } }
 
 interface SecretScan { scan: FileScan; secrets: VerdictSecret[]; history: CommitScan | null }
 
@@ -297,18 +305,22 @@ interface ReviewOutcome {
 }
 
 /** Loads the session state and picks the session's baseline; may narrow the scope to `files`. */
-function loadSession(r: Run): { state: SessionState | null; sessionBase: string; rewritten: boolean } {
+function loadSession(r: Run): { state: SessionState | null; sessionBase: string; rewritten: boolean; noBaseline: string | null } {
   const { repoRoot, session, head, warnings } = r;
   let state: SessionState | null = session ? loadState(repoRoot, session, warnings) : null;
+  // A head recorded by an earlier review (fallback) is HEAD at that hook call, not the session's start.
+  const missing = !state?.head || state.fallback ? missingBaselineWhy(repoRoot, session) : null;
+  const noBaseline = r.event === 'pre-push' ? missing : null;
   if (session && !state) {
-    state = { version: STATE_VERSION, session, client: r.opts.client ?? null, started_at: r.started, head, baseline_tree: null, rounds: 0, last: null };
+    state = { version: STATE_VERSION, session, client: r.opts.client ?? null, started_at: r.started, head, baseline_tree: null, rounds: 0, last: null, fallback: true };
   }
-  if (!state) return { state, sessionBase: head, rewritten: false };
+  if (!state) return { state, sessionBase: head, rewritten: false, noBaseline };
   let sessionBase = head;
   if (state.baseline_tree && objectExists(repoRoot, state.baseline_tree)) sessionBase = state.baseline_tree;
   else {
     if (state.baseline_tree) warnings.push('the session baseline snapshot is gone (git gc?); comparing against the commit the session started on');
-    else warnings.push('no session baseline (the SessionStart hook did not run); uncommitted work from before the session counts as session work');
+    else if (missing) warnings.push(`no session baseline: ${missing}; ${noBaseline ? 'changes to the checks are judged on the whole push range' : 'uncommitted work from before the session counts as session work'}`);
+    else warnings.push(`no working-tree snapshot from SessionStart: ${missingBaselineWhy(repoRoot, session)}; comparing against the commit the session started on`);
     sessionBase = state.head && objectExists(repoRoot, state.head) ? state.head : head;
   }
   // A reset or rebase past the commit the session started on makes the baseline diff describe the
@@ -348,7 +360,7 @@ function loadSession(r: Run): { state: SessionState | null; sessionBase: string;
     }
     warnings.push(parts.join('; '));
   }
-  return { state, sessionBase, rewritten };
+  return { state, sessionBase, rewritten, noBaseline };
 }
 
 /** The current tree, the base it is compared with, and the review and session diffs; or why the push target is unknown. */
@@ -356,7 +368,7 @@ function resolveDiffs(r: Run): Diffs | { unknown: string } {
   const { repoRoot, opts, warnings, head } = r;
   const push = opts.push;
   if (push?.unknown) return { unknown: push.unknown };
-  const { state, sessionBase, rewritten } = loadSession(r);
+  const { state, sessionBase, rewritten, noBaseline } = loadSession(r);
   // A push of something other than HEAD (`git push origin other:main`) reviews that commit's tree.
   let tip = head;
   let current: string | null = null;
@@ -392,7 +404,7 @@ function resolveDiffs(r: Run): Diffs | { unknown: string } {
   const sessionDiff = state && !rewritten && reviewBase !== sessionBase && opts.mode !== 'staged'
     ? parseDiff(diffTrees(repoRoot, sessionBase, current) ?? '')
     : diff;
-  return { state, rewritten, tip, current, reviewBase, upstreamLabel, diffText, diff, sessionDiff };
+  return { state, rewritten, noBaseline, tip, current, reviewBase, upstreamLabel, diffText, diff, sessionDiff };
 }
 
 /**
@@ -408,14 +420,28 @@ function resolveDiffs(r: Run): Diffs | { unknown: string } {
  */
 function integrityChecks(r: Run, d: Diffs): Integrity {
   const state = d.state;
-  if (!state) return { tamper: [], allowMarkers: d.diff.allowMarkers };
   // D6: a guarded file the person changed between agent tool calls, and still holds as they left it, is theirs.
   const persons = (paths: string[]) => {
+    if (!state) return paths;
     const theirs = personsChanges(r.repoRoot, state.session, paths, r.event === 'pre-push' ? r.opts.toolUseId : null);
     const note = `not counted as session changes: ${[...theirs].slice(0, 5).join(', ')} (changed by the person between agent tool calls)`;
     if (theirs.size && !r.warnings.includes(note)) r.warnings.push(note);
     return paths.filter((p) => !theirs.has(p));
   };
+  // A push with no SessionStart baseline: nothing tells the session's commits from earlier ones, so
+  // every guarded file the pushed commits change against the branch's base counts (fail safe).
+  // Uncommitted edits are left out: they do not leave with the push.
+  if (d.noBaseline !== null) {
+    const committed = gitIn(r.repoRoot, ['diff', '--name-only', '--no-renames', '-z', d.reviewBase, d.tip, '--']);
+    const paths = committed.ok ? committed.stdout.split('\0').filter(Boolean) : touchedPaths(d.diff);
+    const added = new Map(d.diff.files.map((f) => [f.path, f.added]));
+    return {
+      tamper: persons(paths.filter(isTamperPath)),
+      allowMarkers: d.diff.allowMarkers.filter((m) => added.get(m.file)?.has(m.line)),
+      noBaseline: { why: d.noBaseline, base: d.upstreamLabel ?? d.reviewBase.slice(0, 12) },
+    };
+  }
+  if (!state) return { tamper: [], allowMarkers: d.diff.allowMarkers };
   // No fork point with the session's start: judge what this run reviews, not nothing.
   if (d.rewritten) return { tamper: persons(touchedPaths(d.diff).filter(isTamperPath)), allowMarkers: d.diff.allowMarkers };
   const tamper = persons(touchedPaths(d.sessionDiff).filter(isTamperPath));
@@ -433,7 +459,7 @@ function integrityChecks(r: Run, d: Diffs): Integrity {
  * the base's version of it, so a change cannot allowlist itself.
  */
 function scannerOverride(r: Run, d: Diffs): ScannerConfigOverride | undefined {
-  if (d.state && !d.rewritten) return undefined;
+  if (d.state && !d.rewritten && d.noBaseline === null) return undefined;
   const changed = touchedPaths(d.diff).filter((p) => SCANNER_CONFIG.has(p));
   if (!changed.length) return undefined;
   const blobs = readBlobs(r.repoRoot, d.reviewBase, [...SCANNER_CONFIG]);
@@ -630,7 +656,7 @@ function decide(r: Run, v: HarnessVerdict, state: SessionState | null, integ: In
   if (integ.tamper.length || integ.allowMarkers.length) {
     verdict = 'stop'; why = 'tamper';
     const hits = [...integ.tamper, ...integ.allowMarkers.map((m) => `${m.file}:${m.line} (gitleaks:allow)`)];
-    r.warnings.push(`tamper: ${state ? 'this session changed' : 'this change adds'} ${hits.slice(0, 10).join(', ')}`);
+    r.warnings.push(`tamper: ${integ.noBaseline ? `no session baseline, the push range against ${integ.noBaseline.base} changes` : state ? 'this session changed' : 'this change adds'} ${hits.slice(0, 10).join(', ')}`);
   } else if (v.commit_secrets.length) {
     // Recomputed from the range every run, so no later pass clears it while the commit is in the range.
     verdict = 'stop'; why = 'secret-committed';
