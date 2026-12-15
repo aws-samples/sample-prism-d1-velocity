@@ -11,7 +11,7 @@
  * store is additive. The installer still adds the legacy directory to
  * .gitignore so old files are not committed.
  */
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { appendFileSync, existsSync as fileExists } from 'node:fs';
@@ -405,9 +405,33 @@ export function writeResultToDir(dir: string, r: PrismResult, id?: string): stri
   const dest = join(dir, id !== undefined ? `${id}.json` : resultFileName(r));
   const tmp = `${dest}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(r, null, 2) + '\n', { mode: 0o600 });
-  renameSync(tmp, dest);
-  return dest;
+  if (id !== undefined) {
+    renameSync(tmp, dest);
+    return dest;
+  }
+  // A new result never replaces another one: two runs on one commit in the same millisecond (several
+  // hooks at once) get `-2`, `-3`, ... The hard link fails if the name is taken, so no race loses one.
+  try {
+    for (let n = 1; n <= MAX_NAME_TRIES; n++) {
+      const name = n === 1 ? dest : dest.replace(/\.json$/, `-${n}.json`);
+      try {
+        linkSync(tmp, name);
+        return name;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue;
+        // A file system without hard links: the plain rename, as before 1.21.27.
+        renameSync(tmp, name);
+        return name;
+      }
+    }
+    throw new Error(`no free result file name for ${dest}`);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
+
+/** Results with one name that `writeResultToDir` tries before it gives up. */
+const MAX_NAME_TRIES = 100;
 
 /**
  * `id` (a ResultEntry id) rewrites that existing file in place instead of

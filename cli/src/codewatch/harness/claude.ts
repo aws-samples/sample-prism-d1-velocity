@@ -462,6 +462,9 @@ export function bypassReason(cmd: string): string | null {
 }
 
 export const oneLine = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
+
+/** git's own words for "this directory is not in a repository" (or does not exist). */
+export const NO_REPO = /not a git repository|cannot change to/i;
 export const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}...` : s);
 
 export function capBytes(s: string, max: number): string {
@@ -542,6 +545,11 @@ export function runClaudeHook(event: ClaudeEvent, stdin: string, deps: ClaudeHoo
 
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
   const top = gitIn(cwd, ['rev-parse', '--show-toplevel']);
+  // git that failed for another reason than "no repository here" (could not start, was killed, could
+  // not fork on a loaded machine, past the spawn retries) holds a push, with git's reason.
+  if (event === 'pre-push' && top.broken && !NO_REPO.test(top.stderr)) {
+    return deny(`PRISM harness: the secret scan could not run: ${clip(oneLine(top.broken), 300)}. The push is held. Tell the person this reason; if the machine was busy, retry the push once the load drops.`);
+  }
   if (!top.ok || !top.stdout) return '';
   const repoRoot = top.stdout;
   const session = sanitizeSession(input.session_id);

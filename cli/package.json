@@ -1,6 +1,6 @@
 {
   "name": "@prism-d1/cli",
-  "version": "1.21.26",
+  "version": "1.21.27",
   "description": "PRISM D1 Velocity CLI — AI development lifecycle assessment tool",
   "author": "andklee",
   "engines": {

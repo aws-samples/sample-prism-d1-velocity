@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DIFF_EXCLUDES } from '../prepush.js';
 import { RESULTS_DIR } from '../results.js';
+import { failedForResources, retryTransient, spawnFailure } from '../../utils/spawn-retry.js';
 
 export const HARNESS_DIR = '.prism/harness';
 /** PRISM's own local output never counts as a change. */
@@ -20,22 +21,43 @@ const OWN_OUTPUT = [`:(exclude,glob)${RESULTS_DIR}/**`, `:(exclude,glob)${HARNES
 const GIT_HOOK_ENV = ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_PREFIX', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
 const MAX_BUFFER = 256 * 1024 * 1024;
 
-export interface GitOut { ok: boolean; stdout: string; stderr: string }
+export interface GitOut {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  /**
+   * Set when git did not give an answer at all: it could not start, was killed, or exited with a
+   * status other than 0 or 1 (1 is a plain "no" from --verify --quiet, merge-base, symbolic-ref).
+   * Says why, e.g. "git rev-parse could not start (EAGAIN)".
+   */
+  broken: string | null;
+}
 
 export function gitIn(repoRoot: string, args: string[], extraEnv: Record<string, string> = {}, input?: string): GitOut {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const k of GIT_HOOK_ENV) delete env[k];
   Object.assign(env, extraEnv);
-  const r = spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8', env, input, maxBuffer: MAX_BUFFER, stdio: ['pipe', 'pipe', 'pipe'] });
-  return { ok: r.status === 0 && !r.error, stdout: (r.stdout || '').replace(/\n$/, ''), stderr: r.stderr || '' };
+  const r = retryTransient(() => spawnSync('git', ['-C', repoRoot, ...args], { encoding: 'utf8', env, input, maxBuffer: MAX_BUFFER, stdio: ['pipe', 'pipe', 'pipe'] }), undefined, failedForResources);
+  const fail = r.error || r.signal || (r.status !== 0 && r.status !== 1) ? spawnFailure(r) : null;
+  return { ok: r.status === 0 && !r.error, stdout: (r.stdout || '').replace(/\n$/, ''), stderr: r.stderr || '', broken: fail && `git ${subcommand(args)}${fail}` };
+}
+
+/** `rev-parse ` for ['rev-parse', ...], skipping `-c key=value` options; '' when there is none. */
+function subcommand(args: string[]): string {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-c') { i++; continue; }
+    if (!args[i].startsWith('-')) return `${args[i]} `;
+  }
+  return '';
 }
 
 /**
  * Tree object of the whole working tree (tracked plus untracked, honoring
  * .gitignore), or null. A partial snapshot (a file git could not read) still
- * returns a tree and says what was left out in `warnings`.
+ * returns a tree and says what was left out in `warnings`; when there is no
+ * tree, why goes to `failures`.
  */
-export function snapshotTree(repoRoot: string, warnings: string[] = []): string | null {
+export function snapshotTree(repoRoot: string, warnings: string[] = [], failures?: string[]): string | null {
   const idx = gitIn(repoRoot, ['rev-parse', '--path-format=absolute', '--git-path', 'index']);
   const dir = mkdtempSync(join(tmpdir(), 'prism-harness-idx-'));
   const firstLine = (s: string) => s.trim().split('\n')[0].slice(0, 200);
@@ -52,7 +74,9 @@ export function snapshotTree(repoRoot: string, warnings: string[] = []): string 
     const rm = gitIn(repoRoot, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', RESULTS_DIR, HARNESS_DIR], env);
     if (!rm.ok) warnings.push(`could not drop PRISM's own output from the snapshot (${firstLine(rm.stderr)})`);
     const t = gitIn(repoRoot, ['write-tree'], env);
-    return t.ok && /^[0-9a-f]{40,64}$/.test(t.stdout) ? t.stdout : null;
+    if (t.ok && /^[0-9a-f]{40,64}$/.test(t.stdout)) return t.stdout;
+    if (failures) failures.push(t.broken ?? `git write-tree failed (${firstLine(t.stderr) || 'no output'})`);
+    return null;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -67,10 +91,11 @@ export function revParse(repoRoot: string, rev: string): string | null {
   return r.ok && r.stdout ? r.stdout : null;
 }
 
-/** Unified diff between two trees (or commits), lock files and PRISM's own output excluded. */
-export function diffTrees(repoRoot: string, from: string, to: string): string | null {
+/** Unified diff between two trees (or commits), lock files and PRISM's own output excluded. Null on a git failure, said in `failures`. */
+export function diffTrees(repoRoot: string, from: string, to: string, failures?: string[]): string | null {
   const r = gitIn(repoRoot, ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--unified=3', '-M',
     '--src-prefix=a/', '--dst-prefix=b/', from, to, '--', '.', ...DIFF_EXCLUDES, ...OWN_OUTPUT]);
+  if (!r.ok && failures) failures.push(r.broken ?? `git diff failed (${r.stderr.trim().split('\n')[0].slice(0, 200) || 'no output'})`);
   return r.ok ? r.stdout : null;
 }
 

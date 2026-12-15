@@ -29,7 +29,7 @@ import { readFileSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { readHarnessConfig } from '../config.js';
 import { gitIn } from './diff.js';
-import { agentText, bypassReason, capBytes, clip, finishGateOn, harnessWriteReason, HOOK_BUDGET_MS, isGitPush, MAX_FINDING_CHARS, MAX_REASON_BYTES, noticeOnce, oneLine, parsePushTarget, personText, pushGateOn } from './claude.js';
+import { agentText, bypassReason, capBytes, clip, finishGateOn, harnessWriteReason, HOOK_BUDGET_MS, isGitPush, MAX_FINDING_CHARS, MAX_REASON_BYTES, NO_REPO, noticeOnce, oneLine, parsePushTarget, personText, pushGateOn } from './claude.js';
 import { HARNESS_CHILD_ENV, runHarnessReview, type HarnessOptions, type HarnessVerdict } from './engine.js';
 import { recordWindow, sessionEnd, sessionStart } from './guard.js';
 import { ensureHarnessDir, harnessDir, loadState, sanitizeSession } from './state.js';
@@ -128,12 +128,16 @@ const clearPushNotice = (repoRoot: string, session: string) => rmSync(noticePath
 
 /** Repository root per directory, so one hook run asks git once per directory. */
 const roots = new Map<string, string | null>();
+/** Directories where git could not start or was killed, with git's reason (not cached as "no repository"). */
+const rootFailures = new Map<string, string>();
 function rootOf(dir: string): string | null {
-  if (!roots.has(dir)) {
+  if (!roots.has(dir) && !rootFailures.has(dir)) {
     const top = gitIn(dir, ['rev-parse', '--show-toplevel']);
-    roots.set(dir, top.ok && top.stdout ? top.stdout : null);
+    // Only git's own "not a git repository" means no repository; any other failure is git's reason.
+    if (top.broken && !NO_REPO.test(top.stderr)) rootFailures.set(dir, top.broken);
+    else roots.set(dir, top.ok && top.stdout ? top.stdout : null);
   }
-  return roots.get(dir)!;
+  return roots.get(dir) ?? null;
 }
 
 /** The session's directory: payload `cwd`, else the process cwd. */
@@ -146,6 +150,8 @@ function repoOf(input: KiroInput): string | null {
 
 function prePush(cmd: string, input: KiroInput, deps: KiroHookDeps, env: NodeJS.ProcessEnv): KiroHookResult {
   const repoRoot = repoOf(input);
+  const gitDown = rootFailures.get(typeof input.tool_input?.cwd === 'string' && input.tool_input.cwd ? input.tool_input.cwd : sessionDir(input));
+  if (!repoRoot && gitDown) return deny(`PRISM harness: the secret scan could not run: ${short(gitDown)}. The push is held. Tell the person this reason; if the machine was busy, retry the push once the load drops.`);
   // A push PRISM cannot place in a repository is a push whose target it does not know (D4).
   if (!repoRoot) return deny('PRISM harness: the push runs outside a git repository the hook can see, so it cannot check what the push sends. Run git push with the repository as the working directory.');
   const session = sanitizeSession(input.session_id);
