@@ -12,8 +12,8 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve as resolvePath, sep as pathSep } from 'node:path';
 import { readHarnessConfig } from '../config.js';
 import { gitIn } from './diff.js';
-import { HARNESS_CHILD_ENV, runHarnessReview, type HarnessOptions, type HarnessVerdict, type PushTarget } from './engine.js';
-import { recordWindow, sessionEnd, sessionStart } from './guard.js';
+import { HARNESS_CHILD_ENV, holdPushGitDown, runHarnessReview, type HarnessOptions, type HarnessVerdict, type PushTarget } from './engine.js';
+import { recordWindow, repoRootOnDisk, sessionEnd, sessionStart, windowMissed } from './guard.js';
 import { harnessDir, loadState, sanitizeSession } from './state.js';
 
 /** pre-tool / post-tool run around every file-writing tool and Bash call (D6); they record tool windows only. */
@@ -548,7 +548,18 @@ export function runClaudeHook(event: ClaudeEvent, stdin: string, deps: ClaudeHoo
   // git that failed for another reason than "no repository here" (could not start, was killed, could
   // not fork on a loaded machine, past the spawn retries) holds a push, with git's reason.
   if (event === 'pre-push' && top.broken && !NO_REPO.test(top.stderr)) {
+    // The repository found on disk gets the held push's result file, like any other git failure.
+    const disk = repoRootOnDisk(cwd);
+    if (disk) {
+      const v = holdPushGitDown(disk, top.broken, { client: 'claude', session: sanitizeSession(input.session_id) });
+      return deny(agentText(v, { push: true, maxBytes: MAX_REASON_BYTES - Buffer.byteLength(DENY_TAIL) - 1 }), personText(v));
+    }
     return deny(`PRISM harness: the secret scan could not run: ${clip(oneLine(top.broken), 300)}. The push is held. Tell the person this reason; if the machine was busy, retry the push once the load drops.`);
+  }
+  // A tool window edge lost the same way is marked as missed, so it cannot hand an agent's edit to the person.
+  if ((event === 'pre-tool' || event === 'post-tool') && top.broken && !NO_REPO.test(top.stderr)) {
+    const note = windowMissed(cwd, sanitizeSession(input.session_id));
+    if (note) process.stderr.write(note);
   }
   if (!top.ok || !top.stdout) return '';
   const repoRoot = top.stdout;

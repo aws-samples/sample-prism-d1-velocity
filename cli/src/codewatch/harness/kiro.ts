@@ -30,8 +30,8 @@ import { join } from 'node:path';
 import { readHarnessConfig } from '../config.js';
 import { gitIn } from './diff.js';
 import { agentText, bypassReason, capBytes, clip, finishGateOn, harnessWriteReason, HOOK_BUDGET_MS, isGitPush, MAX_FINDING_CHARS, MAX_REASON_BYTES, NO_REPO, noticeOnce, oneLine, parsePushTarget, personText, pushGateOn } from './claude.js';
-import { HARNESS_CHILD_ENV, runHarnessReview, type HarnessOptions, type HarnessVerdict } from './engine.js';
-import { recordWindow, sessionEnd, sessionStart } from './guard.js';
+import { HARNESS_CHILD_ENV, holdPushGitDown, runHarnessReview, type HarnessOptions, type HarnessVerdict } from './engine.js';
+import { recordWindow, repoRootOnDisk, sessionEnd, sessionStart, windowMissed } from './guard.js';
 import { ensureHarnessDir, harnessDir, loadState, sanitizeSession } from './state.js';
 
 /** pre-tool / post-tool run around every agent tool (D6); pre-push is pre-tool's older name (1.12.0 hook files). */
@@ -151,7 +151,12 @@ function repoOf(input: KiroInput): string | null {
 function prePush(cmd: string, input: KiroInput, deps: KiroHookDeps, env: NodeJS.ProcessEnv): KiroHookResult {
   const repoRoot = repoOf(input);
   const gitDown = rootFailures.get(typeof input.tool_input?.cwd === 'string' && input.tool_input.cwd ? input.tool_input.cwd : sessionDir(input));
-  if (!repoRoot && gitDown) return deny(`PRISM harness: the secret scan could not run: ${short(gitDown)}. The push is held. Tell the person this reason; if the machine was busy, retry the push once the load drops.`);
+  if (!repoRoot && gitDown) {
+    // The repository found on disk gets the held push's result file, like any other git failure.
+    const disk = repoRootOnDisk(typeof input.tool_input?.cwd === 'string' && input.tool_input.cwd ? input.tool_input.cwd : sessionDir(input));
+    if (disk) return deny(agentText(holdPushGitDown(disk, gitDown, { client: 'kiro', session: sanitizeSession(input.session_id) }), { push: true, maxBytes: DENY_TEXT_BYTES }));
+    return deny(`PRISM harness: the secret scan could not run: ${short(gitDown)}. The push is held. Tell the person this reason; if the machine was busy, retry the push once the load drops.`);
+  }
   // A push PRISM cannot place in a repository is a push whose target it does not know (D4).
   if (!repoRoot) return deny('PRISM harness: the push runs outside a git repository the hook can see, so it cannot check what the push sends. Run git push with the repository as the working directory.');
   const session = sanitizeSession(input.session_id);
@@ -214,6 +219,7 @@ function finishCheck(repoRoot: string, session: string | null, pushNotice: strin
 function toolWindow(input: KiroInput, edge: 'pre' | 'post'): string {
   const session = sanitizeSession(input.session_id);
   const root = session ? rootOf(sessionDir(input)) : null;
+  if (!root && session && rootFailures.has(sessionDir(input))) return windowMissed(sessionDir(input), session);
   return root ? recordWindow(root, session, edge, input.tool_use_id) : '';
 }
 

@@ -27,8 +27,8 @@
  * non-goal (section 1); the push-time secret scan and the CI gate still apply.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { type Dirent, linkSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { type Dirent, existsSync, linkSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { deleteState, ensureHarnessDir, harnessDir, markSession, recordBaseline } from './state.js';
 
 /** Paths whose change during a session ends the loop (section 6.2). PRISM's own output
@@ -331,6 +331,34 @@ export function recordWindow(repoRoot: string, session: string | null, event: Gu
     try { taint(repoRoot, session); } catch { /* the record stays as it was */ }
     return `PRISM harness: could not record the tool window (${String(e?.message || e).split('\n')[0].slice(0, 200)}); changes to guarded files count as the agent's.\n`;
   }
+}
+
+/**
+ * A tool window edge that could not be recorded because git could not even find the repository
+ * (could not start, could not fork on a loaded machine). The repository is found from `dir` by its
+ * `.git` entry, without git, and the session is marked as having missed an event, so the next
+ * recorded one folds nothing to the person: an agent's edit made while both edges of its window
+ * were lost is never taken for the person's. Never throws.
+ */
+export function windowMissed(dir: string, session: string | null): string {
+  const root = session ? repoRootOnDisk(dir) : null;
+  if (!root || !session) return '';
+  try { taint(root, session); return ''; } catch (e: any) { // any: fs error, message only
+    return `PRISM harness: git could not find the repository and the missed tool window could not be marked (${String(e?.message || e).split('\n')[0].slice(0, 200)}); a guarded file changed in this call may later count as the person's.\n`;
+  }
+}
+
+/**
+ * The nearest directory at or above `dir` with a `.git` entry, found without starting git (for when
+ * git cannot start). shortcut: ignores GIT_DIR and safe.directory, which a hook never relies on.
+ */
+export function repoRootOnDisk(dir: string): string | null {
+  try {
+    for (let d = resolve(dir); ; d = dirname(d)) {
+      if (existsSync(join(d, '.git'))) return d;
+      if (dirname(d) === d) return null;
+    }
+  } catch { return null; }
 }
 
 /**

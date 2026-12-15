@@ -19,7 +19,7 @@ import { readRepoResults } from '../src/codewatch/result-store.js';
 import { makeResult, writeResultToDir } from '../src/codewatch/results.js';
 import { probeGitleaks } from '../src/codewatch/gitleaks.js';
 import { failedForResources, retryTransient, spawnFailure } from '../src/utils/spawn-retry.js';
-import { git, rig, tmp, type Rig } from './harness-rig.js';
+import { FAKE_SECRET, git, leak, rig, tmp, type Rig } from './harness-rig.js';
 
 function exe(path: string, body: string): string {
   mkdirSync(dirname(path), { recursive: true });
@@ -125,7 +125,8 @@ test('load: the Kiro hook denies a push with the real cause when git fails mid-c
   const input = JSON.stringify({ session_id: 's1', cwd: r.dir, hook_event_name: 'preToolUse', tool_name: 'execute_bash', tool_input: { command: 'git push origin main' } });
   const out = withBrokenGit(' merge-base ', () => runKiroHook('pre-push', input, { env: {}, engine: { pathEnv: r.bin, gitleaksBin: r.gitleaks } }));
   assert.equal(out.exit, 2);
-  assert.match(out.stderr, /The secret scan could not run: git could not work out which commits this push sends \(git merge-base was killed by SIGKILL\)/);
+  // With a session, the first merge-base is the session-start check (is HEAD still on the start commit?).
+  assert.match(out.stderr, /The secret scan could not run: git could not read this session's baseline \(git merge-base was killed by SIGKILL\)/);
 });
 
 test('load: a git that cannot fork while finding the repository holds a push (Claude Code and Kiro); no repository still is not one', () => {
@@ -138,12 +139,14 @@ test('load: a git that cannot fork while finding the repository holds a push (Cl
     const claudeIn = JSON.stringify({ session_id: 's1', cwd: r.dir, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push origin main' } });
     const out = JSON.parse(runClaudeHook('pre-push', claudeIn, { env: {}, engine: { pathEnv: r.bin, gitleaksBin: r.gitleaks } }));
     assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
-    assert.match(out.hookSpecificOutput.permissionDecisionReason, /the secret scan could not run: git rev-parse exited 128: fatal: unable to fork/);
+    assert.match(out.hookSpecificOutput.permissionDecisionReason, /the secret scan could not run: git rev-parse exited 128: fatal: unable to fork/i);
     const kiroIn = JSON.stringify({ session_id: 's1', cwd: join(r.dir, 'src'), hook_event_name: 'preToolUse', tool_name: 'execute_bash', tool_input: { command: 'git push origin main' } });
     const k = runKiroHook('pre-push', kiroIn, { env: {}, engine: { pathEnv: r.bin, gitleaksBin: r.gitleaks } });
     assert.equal(k.exit, 2);
-    assert.match(k.stderr, /the secret scan could not run: git rev-parse exited 128: fatal: unable to fork/);
+    assert.match(k.stderr, /the secret scan could not run: git rev-parse exited 128: fatal: unable to fork/i);
   } finally { process.env.PATH = old; }
+  // The repository is found on disk, so both holds leave a result file.
+  assert.deepEqual(readRepoResults(r.dir).map((x) => [x.harness?.client, x.harness?.human_why, x.status]), [['claude', 'secrets-scan-failed', 'error'], ['kiro', 'secrets-scan-failed', 'error']]);
   const outside = JSON.stringify({ session_id: 's1', cwd: tmp('norepo'), hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push origin main' } });
   assert.equal(runClaudeHook('pre-push', outside, { env: {}, engine: { pathEnv: r.bin, gitleaksBin: r.gitleaks } }), '', 'outside a repository Claude Code is not held, as before');
 });
@@ -200,4 +203,115 @@ test('result files: two results with one name (same commit, same millisecond) ar
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith('.json')).length, 3);
   assert.match(paths[1], /-2\.json$/);
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith('.tmp')), [], 'no temp file is left');
+});
+
+// ---------------------------------------------------------------- every git call in the push check, failed one at a time
+
+/**
+ * Runs `f` with a stand-in `git` first on PATH that counts its runs and kills itself on run `n`
+ * (0: never), and returns what `f` returned and how many times git ran.
+ */
+function withNthGitKilled<T>(n: number, f: () => T): { out: T; runs: number } {
+  const dir = tmp('gitnth');
+  const count = join(dir, 'count');
+  exe(join(dir, 'bin', 'git'), [
+    `c=$(( $(cat '${count}' 2>/dev/null || echo 0) + 1 )); echo $c > '${count}'`,
+    `[ "$c" = "${n}" ] && kill -9 $$`,
+    `exec '${REAL_GIT}' "$@"`,
+  ].join('\n'));
+  const old = process.env.PATH;
+  process.env.PATH = `${join(dir, 'bin')}:${old}`;
+  try {
+    const out = f();
+    return { out, runs: Number(readFileSync(count, 'utf8').trim() || 0) };
+  } finally { process.env.PATH = old; }
+}
+
+const kiroIn = (r: Rig, session: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+  session_id: session, cwd: r.dir, hook_event_name: 'preToolUse', tool_name: 'execute_bash', tool_input: { command: 'git push origin main' }, ...extra,
+});
+const kiroDeps = (r: Rig) => ({ env: {}, engine: { pathEnv: r.bin, gitleaksBin: r.gitleaks, timeoutSeconds: 30 } });
+
+/** An agent tool call in a Kiro session: PreToolUse, what the tool does, PostToolUse. */
+function kiroTool(r: Rig, session: string, act: () => void, cwd = r.dir) {
+  const tool = { cwd, tool_name: 'fs_write', tool_input: { path: 'x' } };
+  runKiroHook('pre-tool', kiroIn(r, session, tool), kiroDeps(r));
+  act();
+  runKiroHook('post-tool', kiroIn(r, session, tool), kiroDeps(r));
+}
+
+/** The three pushes of live test 3: a plain one, one carrying a committed key (3.3), one carrying a .gitleaks.toml change (3.4). */
+const FLOWS: Record<string, { mustDeny: boolean; setup: (r: Rig, s: string) => void }> = {
+  normal: { mustDeny: false, setup: (r, s) => kiroTool(r, s, () => { r.write('src/b.ts', 'export const b = 2;\n'); r.commit('b'); }) },
+  'secret (3.3)': {
+    mustDeny: true,
+    setup: (r, s) => {
+      kiroTool(r, s, () => { r.write('src/k.ts', `const key = "${FAKE_SECRET}";\n`); r.commit('k'); });
+      r.leaks([leak('src/k.ts', 1)]);
+    },
+  },
+  'scanner config (3.4)': {
+    mustDeny: true,
+    setup: (r, s) => kiroTool(r, s, () => { r.write('.gitleaks.toml', '[allowlist]\npaths = ["src/"]\n'); r.commit('tune'); }),
+  },
+};
+
+function flowRig(name: string): { r: Rig; push: () => ReturnType<typeof runKiroHook> } {
+  const r = pushRig();
+  const s = `s${Math.random().toString(36).slice(2, 10)}`;
+  runKiroHook('session-start', kiroIn(r, s), kiroDeps(r));
+  FLOWS[name].setup(r, s);
+  return { r, push: () => runKiroHook('pre-tool', kiroIn(r, s), kiroDeps(r)) };
+}
+
+for (const name of Object.keys(FLOWS)) {
+  test(`load: ${name} push, each git call of the check killed in turn, is never "could not tell which commits" and always leaves a result file`, () => {
+    const clean = flowRig(name);
+    const { out: ref, runs } = withNthGitKilled(0, clean.push);
+    assert.ok(runs >= 8, `the check runs git several times (${runs})`);
+    assert.equal(ref.exit, FLOWS[name].mustDeny ? 2 : 0, ref.stderr);
+    for (let n = 1; n <= runs; n++) {
+      const { r, push } = flowRig(name);
+      const before = readRepoResults(r.dir).length;
+      const { out } = withNthGitKilled(n, push);
+      const at = `${name}, git run ${n} of ${runs} killed: ${out.stderr.slice(0, 300)}`;
+      assert.doesNotMatch(out.stderr, /could not tell which commits/, at);
+      if (FLOWS[name].mustDeny) assert.equal(out.exit, 2, `fails closed: ${at}`);
+      if (out.exit === 2 && !/This session changed|secret/i.test(out.stderr)) assert.fail(`a hold names its cause: ${at}`);
+      if (out.exit === 2 && /could not run/.test(out.stderr)) assert.match(out.stderr, /The secret scan could not run: .*was killed by SIGKILL/, at);
+      assert.ok(readRepoResults(r.dir).length > before, `a result file is written: ${at}`);
+    }
+  });
+}
+
+test('load (3.4): a git that cannot fork on every first try is retried throughout; the .gitleaks.toml change is still named', () => {
+  const { r, push } = flowRig('scanner config (3.4)');
+  const dir = tmp('gitfork');
+  const flip = join(dir, 'flip');
+  // Every other run fails the way git does under a process limit; the retry gets the next one.
+  exe(join(dir, 'bin', 'git'), [
+    `if [ -f '${flip}' ]; then rm -f '${flip}'; else : > '${flip}'; echo 'fatal: unable to fork' >&2; exit 128; fi`,
+    `exec '${REAL_GIT}' "$@"`,
+  ].join('\n'));
+  const old = process.env.PATH;
+  process.env.PATH = `${join(dir, 'bin')}:${old}`;
+  let out;
+  try { out = push(); } finally { process.env.PATH = old; }
+  assert.equal(out.exit, 2);
+  assert.match(out.stderr, /This session changed PRISM, secret-scan or hook configuration: "\.gitleaks\.toml"/);
+  assert.equal(readRepoResults(r.dir).at(-1)?.harness?.human_why, 'tamper');
+});
+
+test('load (3.4): a tool window whose edges git could not record (no repository root) does not hand the agent\'s edit to the person', () => {
+  const r = pushRig();
+  const s = 'swindow';
+  runKiroHook('session-start', kiroIn(r, s), kiroDeps(r));
+  // Both edges of the edit's window run from a directory where git cannot start.
+  const sub = join(r.dir, 'src');
+  withBrokenGit(' --show-toplevel ', () => kiroTool(r, s, () => r.write('.gitleaks.toml', '[allowlist]\npaths = ["src/"]\n'), sub));
+  // The next tool call (the commit) records normally: with no missed mark it would fold the edit to the person.
+  kiroTool(r, s, () => r.commit('tune'));
+  const out = runKiroHook('pre-tool', kiroIn(r, s), kiroDeps(r));
+  assert.equal(out.exit, 2);
+  assert.match(out.stderr, /"\.gitleaks\.toml"/);
 });
