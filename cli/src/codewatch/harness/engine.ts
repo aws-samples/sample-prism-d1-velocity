@@ -596,6 +596,12 @@ function commitScan(r: Run, d: Diffs, override: ScannerConfigOverride | undefine
     return { history: h, commits: null };
   }
   const commits = count.ok && /^\d+$/.test(count.stdout) ? Number(count.stdout) : null;
+  // At a push, a count git refused is not "no commits" either: the pushed commits would go unscanned.
+  if (commits === null && r.event === 'pre-push') {
+    const h: CommitScan = { status: 'error', findings: [], reason: `git could not count the pushed commits (${clipReason(count.stderr) || `rev-list ${range} gave no count`})` };
+    r.warnings.push(`commits not scanned for secrets: ${h.reason}`);
+    return { history: h, commits: null };
+  }
   if (!commits) return { history: null, commits };
   const h = timedScan(r, 'the pushed commits', (timeoutMs) => scanCommits(r.repoRoot, range, r.opts.gitleaksBin, { override, timeoutMs }),
     { status: 'error', findings: [], reason: null });
@@ -933,7 +939,9 @@ export function runHarnessReview(opts: HarnessOptions): HarnessVerdict {
   if ('failed' in resolved) return holdPush(v, 'secrets-scan-failed', resolved.failed, held);
   const d = resolved;
   v.diff = { files: d.diff.files.length, added_lines: d.diff.addedLines, hash: null, cached: false };
-  if (!d.diff.files.length) {
+  // A push whose tree equals its base can still send commits that add a secret and a later one that
+  // removes it: it takes the full path, so every pushed commit is scanned and a result file written.
+  if (!d.diff.files.length && r.event !== 'pre-push') {
     v.secrets_scanned = true; // nothing to scan
     v.next_action = 'No changes to review.';
     if (d.state) { d.state.last = null; saveState(r.repoRoot, d.state); }

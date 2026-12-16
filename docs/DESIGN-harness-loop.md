@@ -909,7 +909,11 @@ Where 1.11.0 differs from or settles something in the text above:
   chain (`git add . && git commit -m x && git push origin feat`) is judged as that push; the
   commit the chain would make is in the working tree the check snapshots. Every result file now
   has a reason: an allowed push records "push allowed: checked N commits (M changed files), no
-  secrets, no changes to the checks", then any findings and warnings. A gitleaks whose version probe fails for any reason but a missing binary is an error,
+  secrets, no changes to the checks", then any findings and warnings. Also since 1.21.30, a push
+  whose final tree equals its base (a commit adds a secret, a later one deletes or reverts it) no
+  longer stops at "no changes": it takes the full path, so the per-commit scan runs over the pushed
+  range with the same retries, holds and result file, and the review is skipped as for an empty
+  diff. A commit count git refuses at a push is a scan error (held), not "no commits". A gitleaks whose version probe fails for any reason but a missing binary is an error,
   not "not installed", so a busy machine never lets a push through unscanned. Both early holds
   write a result file (status `error`). A new result file never replaces another one: two runs on
   one commit in the same millisecond get `-2`, `-3`, ... names.
