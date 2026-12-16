@@ -1095,11 +1095,45 @@ test('push gate: an explicit refspec reviews its source; an unknown target holds
   r.leaks([leak('src/k.ts', 1)]);
   const out = JSON.parse(runClaudeHook('pre-push', pushIn(r, 'git push origin other:main'), pushDeps(r)));
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny', 'the pushed branch is reviewed, not the clean checkout');
-  for (const c of ['git push --all origin', 'git push origin a b', 'git push origin "refs/heads/*:refs/heads/*"', 'git push && git push other']) {
+  // Each cause is named to the agent (deny reason) and the person (systemMessage), with how to retry.
+  const causes: [string, string][] = [
+    ['git push --all origin', 'git push --all pushes refs the command does not name'],
+    ['git push --mirror origin', 'git push --mirror pushes refs the command does not name'],
+    ['git push origin a b', 'the push names more than one refspec'],
+    ['git push origin "refs/heads/*:refs/heads/*"', 'the push uses a glob refspec'],
+    ['git push && git push other', 'the command runs more than one git push in one shell line'],
+    ['git push origin a && git push origin b', 'the command runs more than one git push in one shell line'],
+    ['git push origin a; git push origin b', 'the command runs more than one git push in one shell line'],
+  ];
+  for (const [c, why] of causes) {
     const o = JSON.parse(runClaudeHook('pre-push', pushIn(r, c), pushDeps(r)));
     assert.equal(o.hookSpecificOutput.permissionDecision, 'deny', c);
-    assert.match(o.hookSpecificOutput.permissionDecisionReason, /could not tell which commits this push would send/, c);
+    const reason: string = o.hookSpecificOutput.permissionDecisionReason;
+    assert.ok(reason.includes(`The push is held because ${why}, so PRISM cannot tell which commits it would send.`), `${c}: ${reason}`);
+    assert.ok(reason.includes('git push <remote> <branch>'), `${c}: how to retry`);
+    assert.ok(o.systemMessage.includes(`push held: ${why}`), `${c}: ${o.systemMessage}`);
+    assert.equal(readRepoResults(r.dir).at(-1)?.reason, `push held: ${why}`, `${c}: the result file records the same cause`);
   }
+});
+
+test('push gate: one push at the end of a chain is judged as that push', () => {
+  assert.deepEqual(parsePushTarget('git add . && git commit -m x && git push origin feat'), { remote: 'origin', src: 'feat', dst: 'feat', unknown: null });
+  assert.deepEqual(parsePushTarget('npm test && git push -u origin feat'), { remote: 'origin', src: 'feat', dst: 'feat', unknown: null });
+  // The commit in the chain does not exist yet when the hook runs: the working tree is what is reviewed.
+  const r = noUpstreamRig();
+  r.write('src/k.ts', `export const key = "${FAKE_SECRET}";\n`);
+  r.leaks([leak('src/k.ts', 1)]);
+  const o = JSON.parse(runClaudeHook('pre-push', pushIn(r, 'git add . && git commit -m x && git push origin main'), pushDeps(r)));
+  assert.equal(o.hookSpecificOutput.permissionDecision, 'deny', 'the uncommitted secret the chain would commit is caught');
+});
+
+test('push gate: an allowed push records why it passed in the result file', () => {
+  const r = noUpstreamRig();
+  r.write('src/ok.ts', 'export const x = 1;\n');
+  r.commit('clean');
+  const out = runClaudeHook('pre-push', pushIn(r, 'git push origin main'), pushDeps(r));
+  assert.ok(!out || JSON.parse(out).hookSpecificOutput?.permissionDecision !== 'deny', out);
+  assert.match(String(readRepoResults(r.dir).at(-1)?.reason), /^push allowed: checked 1 commit \(1 changed file\), no secrets, no changes to the checks/);
 });
 
 test('parsePushTarget reads remote, source and destination', () => {

@@ -111,13 +111,18 @@ test('load: HEAD that git cannot read holds the push instead of passing as "no c
   assert.equal(withBrokenGit('HEAD^{commit}', () => runHarnessReview(opts(r, { event: 'stop', scope: undefined }))).verdict, 'pass');
 });
 
-test('load: a push command that does not say what it pushes keeps "could not tell which commits", now with a result file', () => {
+test('load: a push command that does not say what it pushes names that cause, with a result file', () => {
   const r = pushRig();
-  const v = runHarnessReview(opts(r, { push: { remote: null, src: null, dst: null, unknown: 'git push --all pushes refs the command does not name' } }));
+  const why = 'git push --all pushes refs the command does not name';
+  const v = runHarnessReview(opts(r, { push: { remote: null, src: null, dst: null, unknown: why } }));
   assert.equal(v.human_why, 'push-unknown');
-  assert.match(v.next_action, /could not tell which commits this push would send/);
+  assert.equal(v.push_unknown, why);
+  assert.ok(v.next_action.includes(`held because ${why}`), v.next_action);
+  assert.match(v.next_action, /cannot tell which commits it would send/);
   assert.doesNotMatch(v.next_action, /secret scan could not run/);
-  assert.equal(readRepoResults(r.dir).at(-1)?.harness?.human_why, 'push-unknown');
+  const res = readRepoResults(r.dir).at(-1);
+  assert.equal(res?.harness?.human_why, 'push-unknown');
+  assert.equal(res?.reason, `push held: ${why}`, 'the result file records the same cause');
 });
 
 test('load: the Kiro hook denies a push with the real cause when git fails mid-check', () => {

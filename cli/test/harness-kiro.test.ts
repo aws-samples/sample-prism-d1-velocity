@@ -93,6 +93,9 @@ test('kiro push gate (D4): a secret denies with exit 2, never JSON; the value ne
   assert.equal(t.exit, 2, 'tamper denies');
   assert.match(t.stderr, /"\.gitleaksignore"/);
   assert.equal(runKiroHook('pre-push', payload('PreToolUse', r, { command: 'git push --all' }), deps(r)).exit, 2, 'unknown push target');
+  const many = runKiroHook('pre-push', payload('PreToolUse', r, { command: 'git push origin a b' }), deps(r));
+  assert.equal(many.exit, 2);
+  assert.match(many.stderr, /The push is held because the push names more than one refspec, so PRISM cannot tell which commits it would send\. Retry with one branch at a time.*git push <remote> <branch>/);
 });
 
 test('kiro push gate: a high finding allows the push (exit 0); the Stop hook hands the findings over once', () => {
