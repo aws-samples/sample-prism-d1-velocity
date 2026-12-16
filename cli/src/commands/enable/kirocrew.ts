@@ -27,6 +27,7 @@ import {
   removeSteering, steeringPath, steeringState, writeSteering, type SteeringState,
 } from '../../utils/kirocrew.js';
 import { compareVersions, findPackageDir, installsOnPath } from '../_top/version.js';
+import { KIRO_FILE } from './harness-hooks.js';
 import { runGuarded } from './security.js';
 
 /** `kirocrew app info` and `cron list` take a few seconds (a Python CLI); install and update wait on the gateway. */
@@ -283,9 +284,13 @@ async function uninstall(kc: string, info: AppInfo | null, opts: KirocrewOptions
   if (info) d.log(`  → ${opts.dryRun ? 'would run' : 'runs'}: kirocrew ${args.join(' ')}`);
   else d.log(`  ${APP} is not installed in Kiro Crew.`);
   if (existsSync(target)) d.log(`  → ${opts.dryRun ? 'would remove' : 'removes'} ${tilde(target, d.home)}`);
+  // The global Kiro hooks (enable agent-hooks --client kiro --global) use the same note; their --uninstall removes it.
+  const hooksUseIt = existsSync(join(d.home, '.kiro', 'hooks', KIRO_FILE));
   const steering = steeringState(d.home, null);
+  const removeNote = steering === 'installed' && !hooksUseIt;
   const note = tilde(steeringPath(d.home), d.home);
-  if (steering === 'installed') d.log(`  → ${opts.dryRun ? 'would remove' : 'removes'} the steering note ${note}`);
+  if (removeNote) d.log(`  → ${opts.dryRun ? 'would remove' : 'removes'} the steering note ${note}`);
+  else if (steering === 'installed') d.log(`  - ${note} is kept: the global Kiro hooks use it too (prism-cli enable agent-hooks --client kiro --uninstall --global removes both)`);
   else if (steering === 'user-owned') d.log(`  - ${note} has no prism-cli marker; it is left as it is`);
   if (opts.purgeData) {
     d.log('  ⚠ --purge-data permanently deletes the app\'s data in Kiro Crew (~/.kiro/crew/apps/prism/data by default:');
@@ -293,7 +298,7 @@ async function uninstall(kc: string, info: AppInfo | null, opts: KirocrewOptions
   } else if (info) {
     d.log('  Kiro Crew keeps the app\'s data (~/.kiro/crew/apps/prism/data by default); --purge-data deletes it.');
   }
-  if (!info && !existsSync(target) && steering !== 'installed') { d.log('  Nothing to remove.\n'); return 0; }
+  if (!info && !existsSync(target) && !removeNote) { d.log('  Nothing to remove.\n'); return 0; }
   if (opts.dryRun) { d.log(''); return 0; }
   if (!await confirm(opts.purgeData ? '  Uninstall and DELETE the app data? [y/N] ' : '  Uninstall? [y/N] ', opts, d)) return 1;
   if (info) {
@@ -306,7 +311,7 @@ async function uninstall(kc: string, info: AppInfo | null, opts: KirocrewOptions
   }
   for (const p of [target, `${target}.prev`]) rmSync(p, { recursive: true, force: true });
   d.log(`  ✓ Removed ${tilde(target, d.home)}`);
-  if (removeSteering(d.home)) d.log(`  ✓ Removed ${note}`);
+  if (removeNote && removeSteering(d.home)) d.log(`  ✓ Removed ${note}`);
   d.log('');
   return 0;
 }
@@ -465,7 +470,7 @@ export default {
     { flags: '--yes', description: 'Do not ask before installing, updating or uninstalling' },
     { flags: '--dry-run', description: 'Print the plan with the exact kirocrew commands and the steering note it would write; change nothing' },
     { flags: '--status', description: 'Show the installed and bundled app versions, its source folder, enabled, API grants, the digest cron and the steering note (read-only)' },
-    { flags: '--uninstall', description: 'kirocrew app uninstall prism (keeps the app data), then remove ~/.prism/kirocrew-app and the steering note if prism-cli wrote it' },
+    { flags: '--uninstall', description: 'kirocrew app uninstall prism (keeps the app data), then remove ~/.prism/kirocrew-app and the steering note if prism-cli wrote it and the global Kiro hooks do not use it' },
     { flags: '--purge-data', description: 'With --uninstall: also delete the app data in Kiro Crew permanently' },
   ],
   action: runEnableKirocrew,

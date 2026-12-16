@@ -80,11 +80,13 @@ rules as `prism-cli enable kirocrew`. If it cannot write the note, it says so an
 
 It does not set up codeburn (that stays a setup step on the page: **Settings**, which runs
 `prism-cli enable codeburn` and asks first) and does not run `prism-cli enable kirocrew`.
-Uninstalling the app leaves prism-cli installed.
+
+Uninstalling the app runs `scripts/uninstall.py` (`setup.onUninstall`), which only removes the
+[steering note](#the-steering-note) when it carries the prism-cli marker. It leaves prism-cli installed.
 
 ### Install with prism-cli
 
-prism-cli bundles this app (this version, 0.4.6, ships with prism-cli 1.21.25; 1.21.24 bundles 0.4.5, 1.21.18 to 1.21.23 bundle 0.4.4, 1.21.17 bundles 0.4.3, 1.21.14 to 1.21.16 bundle 0.4.2, 1.21.11 to 1.21.13 bundle 0.4.1, 1.21.4 to 1.21.10 bundle 0.4.0, 1.21.3 bundles 0.3.2, 1.21.2 bundles 0.3.1, 1.21.1 bundles 0.3.0 and 1.21.0 bundles 0.2.5):
+prism-cli bundles this app (this version, 0.4.7, ships with prism-cli 1.21.29; 1.21.25 to 1.21.28 bundle 0.4.6, 1.21.24 bundles 0.4.5, 1.21.18 to 1.21.23 bundle 0.4.4, 1.21.17 bundles 0.4.3, 1.21.14 to 1.21.16 bundle 0.4.2, 1.21.11 to 1.21.13 bundle 0.4.1, 1.21.4 to 1.21.10 bundle 0.4.0, 1.21.3 bundles 0.3.2, 1.21.2 bundles 0.3.1, 1.21.1 bundles 0.3.0 and 1.21.0 bundles 0.2.5):
 
 ```bash
 npm install -g @prism-d1/cli@latest && prism-cli enable kirocrew
@@ -125,7 +127,10 @@ or missing note is one Needs you item: with the app installed, the fix is `prism
 with only the Kiro hooks installed, it is `prism-cli enable agent-hooks --client kiro`. To remove it,
 run `prism-cli enable kirocrew --uninstall` or `prism-cli enable agent-hooks --client kiro --uninstall --global`
 (each removes the note only when it carries the marker), or delete the file. Uninstalling the app
-from Kiro Crew alone leaves the note in place.
+from Kiro Crew removes it with the same rule, except while the global Kiro hooks
+(`~/.kiro/hooks/prism-harness.json`, from `prism-cli enable agent-hooks --client kiro --global`) are
+installed: they use the note too, so it stays until `... --uninstall --global` removes both.
+`prism-cli enable kirocrew --uninstall` keeps it in that case as well.
 
 ### Install from a folder
 
@@ -299,7 +304,11 @@ kirocrew app disable prism
 kirocrew app uninstall prism
 ```
 
-Disabling the app removes its cron job, MCP server and skill. By default, uninstalling keeps
+Disabling the app removes its cron job, MCP server and skill. Uninstalling also runs
+`scripts/uninstall.py`, which removes `~/.kiro/steering/prism-codewatch.md` when it carries the
+prism-cli marker and the global Kiro hooks do not use it, prints what it did and never fails the
+uninstall. Kiro Crew runs that script only for a trusted app; otherwise remove the note with
+`prism-cli enable kirocrew --uninstall` or by hand. By default, uninstalling keeps
 `~/.kiro/crew/apps/prism/data/`. Delete that folder yourself if you want the state gone.
 
 ## Development
