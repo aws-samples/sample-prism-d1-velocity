@@ -67,13 +67,17 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(png_size((ROOT / MANIFEST[key]).read_bytes()), size, key)
 
     def test_install_hook_installs_prism_cli_only(self):
-        # setup.onInstall (and onUpdate, which Kiro Crew 0.12 declares but does not run) is the one script;
-        # nothing runs on uninstall, so prism-cli stays.
+        # setup.onInstall (and onUpdate, which Kiro Crew declares but does not run) installs prism-cli and the
+        # steering note; onUninstall removes only that note, so prism-cli stays.
         setup = MANIFEST["setup"]
         self.assertEqual(setup["onInstall"], "python3 scripts/install_prism_cli.py")
         self.assertEqual(setup["onUpdate"], setup["onInstall"])
-        self.assertNotIn("onUninstall", setup)
+        self.assertEqual(setup["onUninstall"], "python3 scripts/uninstall.py")
         self.assertTrue((ROOT / "scripts" / "install_prism_cli.py").is_file())
+        self.assertTrue((ROOT / "scripts" / "uninstall.py").is_file())
+        undo = (ROOT / "scripts" / "uninstall.py").read_text(encoding="utf-8")
+        for never in ("npm", "rmtree", "shutil", "subprocess"):
+            self.assertNotIn(never, undo)
         # node and npm only serve the prism-cli install, which the app can do without: optional, so a host
         # without them still installs the app (the PRISM page then shows the npm command).
         self.assertEqual(MANIFEST["dependencies"]["commands"], ["python3"])

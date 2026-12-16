@@ -443,6 +443,16 @@ test('steering: --uninstall removes our note (also when the app is already gone)
   assert.match(m.text(), /✓ Removed ~\/\.kiro\/steering\/prism-codewatch\.md/);
 });
 
+test('steering: --uninstall keeps our note while the global Kiro hooks use it', async () => {
+  const m = machine();
+  putNote(m.home, `${STEERING_MARKER}\nany version\n`);
+  mkdirSync(join(m.home, '.kiro', 'hooks'), { recursive: true });
+  writeFileSync(join(m.home, '.kiro', 'hooks', 'prism-harness.json'), '{}');
+  assert.equal(await enableKirocrew({ uninstall: true, yes: true }, m.deps), 0);
+  assert.ok(existsSync(steeringPath(m.home)));
+  assert.match(m.text(), /is kept: the global Kiro hooks use it too/);
+});
+
 test('steering: a note that cannot be written is reported, leaves no temp file; the app install still enables the app', async () => {
   const m = machine();
   mkdirSync(join(m.home, '.kiro', 'steering'), { recursive: true });
