@@ -30,12 +30,13 @@ if (topLevel) {
   Object.assign(process.env, { HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: gitconfig, XDG_CONFIG_HOME: join(home, '.config') });
 }
 
-/** Every file under dir, as relative paths. A missing dir is empty. */
+/** Every file under dir. A missing dir is empty; any other read error throws, so the check below cannot pass silently. */
 function listFiles(dir: string): Set<string> {
   try {
     return new Set(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name)));
-  } catch {
-    return new Set();
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
+    throw e;
   }
 }
 
@@ -46,7 +47,15 @@ if (topLevel) {
   const realResults = join(process.env.PRISM_TEST_REAL_HOME!, '.prism', 'results');
   const before = listFiles(realResults);
   process.on('exit', () => {
-    const added = [...listFiles(realResults)].filter((f) => !before.has(f));
+    let after: Set<string>;
+    try {
+      after = listFiles(realResults);
+    } catch (e) {
+      process.stderr.write(`test/aws-guard.ts: could not check ${realResults} for files the run wrote: ${(e as Error).message}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    const added = [...after].filter((f) => !before.has(f));
     if (!added.length) return;
     process.stderr.write(`test/aws-guard.ts: the run wrote ${added.length} file(s) under the real ${realResults}:\n${added.map((f) => `  ${f}`).join('\n')}\n`);
     process.exitCode = 1;
