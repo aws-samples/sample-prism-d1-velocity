@@ -18,6 +18,10 @@ import { readRepoResults } from '../src/codewatch/result-store.js';
 import { runPrePush, parsePushInput, reviewTarget } from '../src/codewatch/prepush.js';
 import { NO_REMOTE_LABEL } from '../src/codewatch/pushbase.js';
 import { installHooks, uninstallHooks, retireLegacyCommitMsgHook, ensureResultsIgnored, PRE_PUSH_SCRIPT, PRE_COMMIT_SCRIPT } from '../src/codewatch/hooks.js';
+import { pathWithoutPrism } from './helpers.js';
+
+/** System tools for hook scripts, without a real prism-cli. */
+const SYS_PATH = pathWithoutPrism();
 import { writeEvalConfig, readPrismConfig, resolveReviewModel, modelLabel, reviewModelGitKey } from '../src/codewatch/config.js';
 import { chooseModel, CLAUDE_MODEL_ALIASES, listKiroModels, type ModelPromptDeps } from '../src/commands/enable/codewatch.js';
 import { listKiroModelsAsync } from '../src/codewatch/reviewer-settings.js';
@@ -353,12 +357,24 @@ test('pre-push hook script exits 0 when prism-cli fails or is missing', () => {
   const dir = tmp('hook');
   const hook = exe(dir, 'pre-push', PRE_PUSH_SCRIPT.replace(/^#!\/bin\/sh\n/, ''));
   const failing = tmp('failbin');
-  exe(failing, 'prism-cli', 'cat >/dev/null; exit 1');
-  const sysPath = '/usr/bin:/bin';
-  for (const PATH of [`${failing}:${sysPath}`, sysPath]) {
-    const r = spawnSync(hook, ['origin', 'url'], { input: 'refs/heads/a 1 refs/heads/a 2\n', encoding: 'utf8', env: { PATH } });
-    assert.equal(r.status, 0, `PATH=${PATH}: ${r.stderr}`);
-  }
+  const calls = join(tmp('calls'), 'calls');
+  exe(failing, 'prism-cli', `echo "$*" >> '${calls}'; cat >/dev/null; exit 1`);
+  // Not '/usr/bin:/bin': a prism-cli installed there would run for real and write review
+  // results for the repo the test runs in. Run outside any repo, with a scratch HOME too.
+  const sysPath = pathWithoutPrism();
+  const cwd = tmp('norepo');
+  const home = tmp('hookhome');
+  const env = { HOME: home, PRISM_RESULTS_DIR: join(home, 'results'), GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  assert.notEqual(spawnSync('sh', ['-c', 'command -v prism-cli'], { env: { PATH: sysPath } }).status, 0, 'prism-cli is not reachable on the "missing" PATH');
+
+  const failed = spawnSync(hook, ['origin', 'url'], { cwd, input: 'refs/heads/a 1 refs/heads/a 2\n', encoding: 'utf8', env: { ...env, PATH: `${failing}:${sysPath}` } });
+  assert.equal(failed.status, 0, failed.stderr);
+  assert.ok(readFileSync(calls, 'utf8').includes('codewatch pre-push'), 'the failing prism-cli ran');
+
+  const missing = spawnSync(hook, ['origin', 'url'], { cwd, input: 'refs/heads/a 1 refs/heads/a 2\n', encoding: 'utf8', env: { ...env, PATH: sysPath } });
+  assert.equal(missing.status, 0, missing.stderr);
+  assert.match(missing.stderr, /prism-cli .* is not on PATH; local review skipped/);
+  assert.ok(!existsSync(join(home, 'results')) && !existsSync(join(home, '.prism')), 'no results written');
 });
 
 test('pre-commit hook script blocks when gitleaks (no prism-cli) reports a leak', () => {
@@ -368,10 +384,10 @@ test('pre-commit hook script blocks when gitleaks (no prism-cli) reports a leak'
   // An older prism-cli without "codewatch pre-commit" must not block the commit.
   exe(bin, 'prism-cli', 'echo "error: unknown command" >&2; exit 1');
   exe(bin, 'gitleaks', 'exit 1');
-  const blocked = spawnSync(hook, [], { encoding: 'utf8', cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin` } });
+  const blocked = spawnSync(hook, [], { encoding: 'utf8', cwd: dir, env: { PATH: `${bin}:${SYS_PATH}` } });
   assert.equal(blocked.status, 1);
   exe(bin, 'gitleaks', 'exit 0');
-  const clean = spawnSync(hook, [], { encoding: 'utf8', cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin` } });
+  const clean = spawnSync(hook, [], { encoding: 'utf8', cwd: dir, env: { PATH: `${bin}:${SYS_PATH}` } });
   assert.equal(clean.status, 0);
 });
 
@@ -385,7 +401,7 @@ test('per-repo hooks honour git config prism.codewatch false, set in the repo or
   exe(bin, 'gitleaks', `echo gitleaks >> '${calls}'; exit 1`);
   const globalCfg = join(tmp('gcfg'), 'gitconfig');
   writeFileSync(globalCfg, '');
-  const env = { PATH: `${bin}:/usr/bin:/bin`, GIT_CONFIG_GLOBAL: globalCfg, GIT_CONFIG_NOSYSTEM: '1' };
+  const env = { PATH: `${bin}:${SYS_PATH}`, GIT_CONFIG_GLOBAL: globalCfg, GIT_CONFIG_NOSYSTEM: '1' };
   const runHook = (hook: string) => spawnSync(join(hooks, hook), ['origin'], { cwd: repo.dir, encoding: 'utf8', input: pushLine(repo), env });
 
   assert.equal(runHook('pre-commit').status, 1, 'not opted out: the leak blocks');
