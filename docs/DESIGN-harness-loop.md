@@ -901,8 +901,19 @@ Where 1.11.0 differs from or settles something in the text above:
   killed, an exit other than 0 or 1) while reading HEAD or working out the push range, including a
   lookup the fallback chain stepped past, the push is `stop` with `secrets-scan-failed`, and
   `next_action` and `scan_error` say "the secret scan could not run" with git's own reason.
-  `push-unknown` ("could not tell which commits") is kept for a command that does not say what it
-  pushes. A gitleaks whose version probe fails for any reason but a missing binary is an error,
+  `push-unknown` is kept for a command that does not say what it pushes. Since 1.21.30 the
+  verdict's `push_unknown` holds the specific cause (more than one refspec, `--all`/`--mirror`/
+  `--tags`, a glob refspec, more than one git push in one shell line), and both the agent's deny
+  text ("The push is held because ..., retry with one branch at a time: git push <remote>
+  <branch>") and the result file's `reason` ("push held: ...") read it. One push at the end of a
+  chain (`git add . && git commit -m x && git push origin feat`) is judged as that push; the
+  commit the chain would make is in the working tree the check snapshots. Every result file now
+  has a reason: an allowed push records "push allowed: checked N commits (M changed files), no
+  secrets, no changes to the checks", then any findings and warnings. Also since 1.21.30, a push
+  whose final tree equals its base (a commit adds a secret, a later one deletes or reverts it) no
+  longer stops at "no changes": it takes the full path, so the per-commit scan runs over the pushed
+  range with the same retries, holds and result file, and the review is skipped as for an empty
+  diff. A commit count git refuses at a push is a scan error (held), not "no commits". A gitleaks whose version probe fails for any reason but a missing binary is an error,
   not "not installed", so a busy machine never lets a push through unscanned. Both early holds
   write a result file (status `error`). A new result file never replaces another one: two runs on
   one commit in the same millisecond get `-2`, `-3`, ... names.

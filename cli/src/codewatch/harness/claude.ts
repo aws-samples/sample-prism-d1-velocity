@@ -205,7 +205,7 @@ export function parsePushTarget(cmd: string): PushTarget | null {
   const pushes = gitCalls(cmd).filter((g) => g.sub === 'push');
   if (!pushes.length) return null;
   const unknown = (why: string): PushTarget => ({ remote: null, src: null, dst: null, unknown: why });
-  if (pushes.length > 1) return unknown('the command runs more than one git push');
+  if (pushes.length > 1) return unknown('the command runs more than one git push in one shell line');
   const pos: string[] = [];
   let del = false;
   const a = pushes[0].args;

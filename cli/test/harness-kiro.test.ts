@@ -93,6 +93,9 @@ test('kiro push gate (D4): a secret denies with exit 2, never JSON; the value ne
   assert.equal(t.exit, 2, 'tamper denies');
   assert.match(t.stderr, /"\.gitleaksignore"/);
   assert.equal(runKiroHook('pre-push', payload('PreToolUse', r, { command: 'git push --all' }), deps(r)).exit, 2, 'unknown push target');
+  const many = runKiroHook('pre-push', payload('PreToolUse', r, { command: 'git push origin a b' }), deps(r));
+  assert.equal(many.exit, 2);
+  assert.match(many.stderr, /The push is held because the push names more than one refspec, so PRISM cannot tell which commits it would send\. Retry with one branch at a time.*git push <remote> <branch>/);
 });
 
 test('kiro push gate: a high finding allows the push (exit 0); the Stop hook hands the findings over once', () => {
@@ -675,4 +678,18 @@ test('baseline present: session-start writes the marker and the start commit fir
   assert.equal(runKiroHook('pre-tool', payload('PreToolUse', p), deps(p)).exit, 0);
   agentCommit(p, CONFIG, '{ "x": 1 }\n');
   assert.equal(runKiroHook('pre-tool', payload('PreToolUse', p), deps(p)).exit, 2);
+});
+
+const REAL_GITLEAKS = spawnSync('gitleaks', ['version'], { encoding: 'utf8' }).status === 0 ? 'gitleaks' : null;
+
+test('kiro push gate: a secret added then deleted (final tree equal to the base) is denied, naming the commit', { skip: REAL_GITLEAKS ? false : 'needs gitleaks on PATH' }, () => {
+  const r = rig();
+  r.write('config.js', `module.exports = { key: "${FAKE_SECRET}" };\n`);
+  r.commit('add config');
+  const keyCommit = git(r.dir, 'rev-parse', 'HEAD');
+  rmSync(join(r.dir, 'config.js'));
+  r.commit('remove config');
+  const x = runKiroHook('pre-push', payload('PreToolUse', r), { env: {}, engine: { pathEnv: r.bin, gitleaksBin: REAL_GITLEAKS!, timeoutSeconds: 30 } });
+  assert.equal(x.exit, 2);
+  assert.match(x.stderr, new RegExp(`A secret is in commit ${keyCommit.slice(0, 12)}`));
 });

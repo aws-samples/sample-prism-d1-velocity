@@ -93,6 +93,8 @@ export interface HarnessVerdict {
   fail_open: boolean;
   /** At a push held as `secrets-scan-failed`: why the secret scan could not run or gave no verdict. */
   scan_error: string | null;
+  /** At a push held as `push-unknown`: why the command's push target could not be read (several pushes or refspecs, `--all`, a glob). */
+  push_unknown: string | null;
 }
 
 export interface HarnessOptions {
@@ -140,7 +142,7 @@ function emptyVerdict(opts: { session: string | null; scope: Scope; maxRounds: n
     schema: VERDICT_SCHEMA, version: VERDICT_VERSION, verdict: 'pass', round: 1, max_rounds: opts.maxRounds,
     session: opts.session, scope: opts.scope, diff: { files: 0, added_lines: 0, hash: null, cached: false },
     secrets_scanned: false, secrets: [], commit_secrets: [], block_on: opts.blockOn, findings: [], dropped: { out_of_scope: 0, unknown_file: 0 },
-    reasons: [], next_action: '', human_needed: false, human_why: null, warnings: opts.warnings, reviewer: null, result_path: null, fail_open: false, scan_error: null,
+    reasons: [], next_action: '', human_needed: false, human_why: null, warnings: opts.warnings, reviewer: null, result_path: null, fail_open: false, scan_error: null, push_unknown: null,
   };
 }
 
@@ -229,7 +231,7 @@ function nextAction(v: HarnessVerdict, integ?: Integrity, base?: string, event?:
         ? tamperAction(integ, v.session !== null)
         : 'Stop. This change touched PRISM, secret-scan or hook configuration. Tell the person what you changed there and why; do not undo or repeat the change to get past the check.';
       case 'secrets-scan-failed': return `Stop. The secret scan could not run: ${clipReason(v.scan_error ?? 'no reason was recorded')}. The push is held, because PRISM cannot tell whether it carries a secret. Tell the person this reason. A timeout or "could not start (EAGAIN)" means the machine was too busy (many hooks, agents or builds at once): retry the push once the load drops. Otherwise check git, gitleaks and its config.`;
-      case 'push-unknown': return 'Stop. PRISM could not tell which commits this push would send, so it is held. Push one branch at a time with an explicit remote and branch (git push origin <branch>), or tell the person why it was held.';
+      case 'push-unknown': return `Stop. The push is held because ${clipReason(v.push_unknown ?? 'the command does not say what it pushes')}, so PRISM cannot tell which commits it would send. Retry with one branch at a time, each git push as its own command with an explicit remote and branch: git push <remote> <branch>. If the person wants something else pushed, tell them why it was held.`;
       case 'max-rounds': return `Stop fixing: the ${plural(v.max_rounds, 'fix round')} for this session are used. Report the remaining blocking findings to the person${v.secrets.length ? ', and do not push while a secret remains' : ''}.`;
       case 'no-progress': return 'Stop: nothing changed since the last review. Report the remaining blocking findings to the person instead of trying again.';
       case 'secret-committed': return v.commit_secrets.length
@@ -304,7 +306,13 @@ interface Diffs {
 
 interface Integrity { tamper: string[]; allowMarkers: ParsedDiff['allowMarkers']; noBaseline?: { why: string; base: string } }
 
-interface SecretScan { scan: FileScan; secrets: VerdictSecret[]; history: CommitScan | null }
+interface SecretScan {
+  scan: FileScan;
+  secrets: VerdictSecret[];
+  history: CommitScan | null;
+  /** Commits in the scanned range (branch scope), or null when the range was not counted. */
+  commits: number | null;
+}
 
 interface ReviewOutcome {
   findings: Finding[];
@@ -567,7 +575,7 @@ function secretScan(r: Run, d: Diffs): SecretScan {
     const headLines = headBlobs.get(f.file)?.toString('utf8').split('\n').map((l) => l.replace(/\r$/, ''));
     return { file: f.file, line: f.line, rule: f.rule, committed: !!(text && text.trim() && headLines?.includes(text)) };
   });
-  return { scan, secrets, history: commitScan(r, d, override) };
+  return { scan, secrets, ...commitScan(r, d, override) };
 }
 
 /**
@@ -575,8 +583,8 @@ function secretScan(r: Run, d: Diffs): SecretScan {
  * diff alone misses a secret one commit adds and a later one removes, yet that
  * commit still leaves with the push (section 6.1, "push stays blocked").
  */
-function commitScan(r: Run, d: Diffs, override: ScannerConfigOverride | undefined): CommitScan | null {
-  if (r.scope !== 'branch' || r.opts.mode === 'staged') return null;
+function commitScan(r: Run, d: Diffs, override: ScannerConfigOverride | undefined): { history: CommitScan | null; commits: number | null } {
+  if (r.scope !== 'branch' || r.opts.mode === 'staged') return { history: null, commits: null };
   // A commit base gives `base..tip`; the empty tree (a first push) means the tip's whole history.
   const base = gitIn(r.repoRoot, ['rev-parse', '--verify', '--quiet', `${d.reviewBase}^{commit}`]);
   const range = base.ok && base.stdout ? `${d.reviewBase}..${d.tip}` : d.tip;
@@ -585,13 +593,20 @@ function commitScan(r: Run, d: Diffs, override: ScannerConfigOverride | undefine
   if (count.broken) {
     const h: CommitScan = { status: 'error', findings: [], reason: `git could not list the pushed commits (${count.broken})` };
     r.warnings.push(`commits not scanned for secrets: ${h.reason}`);
-    return h;
+    return { history: h, commits: null };
   }
-  if (!count.ok || count.stdout === '0') return null;
+  const commits = count.ok && /^\d+$/.test(count.stdout) ? Number(count.stdout) : null;
+  // At a push, a count git refused is not "no commits" either: the pushed commits would go unscanned.
+  if (commits === null && r.event === 'pre-push') {
+    const h: CommitScan = { status: 'error', findings: [], reason: `git could not count the pushed commits (${clipReason(count.stderr) || `rev-list ${range} gave no count`})` };
+    r.warnings.push(`commits not scanned for secrets: ${h.reason}`);
+    return { history: h, commits: null };
+  }
+  if (!commits) return { history: null, commits };
   const h = timedScan(r, 'the pushed commits', (timeoutMs) => scanCommits(r.repoRoot, range, r.opts.gitleaksBin, { override, timeoutMs }),
     { status: 'error', findings: [], reason: null });
   if (h.status === 'error') r.warnings.push(`commits not scanned for secrets: ${h.reason}`);
-  return h;
+  return { history: h, commits };
 }
 
 /** Time kept back from the deadline for writing the state and the result and printing the answer. */
@@ -791,7 +806,7 @@ function persist(r: Run, v: HarnessVerdict, d: Diffs, sec: SecretScan, rev: Revi
     branch: gitIn(repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout || null, upstream: d.upstreamLabel, base: d.reviewBase,
     started_at: r.started, finished_at: r.now().toISOString(),
     findings: [...secretAsFindings, ...v.findings.map(({ introduced_in_session: _i, blocking: _b, ...f }) => f)],
-    summary: rev.summary, score: rev.score, reason: warnings.length ? warnings.join('; ').slice(0, 2000) : null,
+    summary: rev.summary, score: rev.score, reason: resultReason(r, v, sec),
     harness: {
       client: r.opts.client ?? null, event: r.event, session: r.session, verdict: v.verdict, round: v.round, max_rounds: v.max_rounds, scope: r.scope,
       secrets: v.secrets.length + v.commit_secrets.length, dropped_out_of_scope: v.dropped.out_of_scope, cached: v.diff.cached,
@@ -809,6 +824,17 @@ function persist(r: Run, v: HarnessVerdict, d: Diffs, sec: SecretScan, rev: Revi
   }
 }
 
+/** The result file's reason: what decided the verdict, then the run's warnings. Never empty. */
+function resultReason(r: Run, v: HarnessVerdict, sec: SecretScan): string {
+  let head = v.reasons.join('; ');
+  if (v.verdict === 'pass') {
+    const what = sec.commits !== null ? `${plural(sec.commits, 'commit')} (${plural(v.diff.files, 'changed file')})` : plural(v.diff.files, 'changed file');
+    const pass = `${r.event === 'pre-push' ? 'push allowed' : 'pass'}: checked ${what}, ${v.secrets_scanned ? 'no secrets' : 'secrets not fully scanned'}, no changes to the checks`;
+    head = head ? `${pass}; ${head}` : pass;
+  }
+  return [head || v.verdict, ...r.warnings].join('; ').slice(0, 2000);
+}
+
 /** What a push held before any scan needs to write its result file. */
 interface HeldRun { repoRoot: string; event: HarnessEvent; client: string | null; session: string | null; scope: Scope; started: string; t0: number; now: () => Date; blockOn: BlockOn[] }
 
@@ -818,11 +844,13 @@ interface HeldRun { repoRoot: string; event: HarnessEvent; client: string | null
  * names the cause, and a result file records it, so the dashboard shows the held push too.
  */
 function holdPush(v: HarnessVerdict, why: 'push-unknown' | 'secrets-scan-failed', reason: string, h: HeldRun): HarnessVerdict {
-  v.warnings.push(why === 'push-unknown' ? `push held: ${reason}` : `push held, secret scan could not run: ${reason}`);
   v.verdict = 'stop';
   v.human_why = why;
   v.human_needed = true;
+  // One source for the reason: the verdict field, which the agent's text and the result file both read.
   if (why === 'secrets-scan-failed') v.scan_error = reason;
+  else v.push_unknown = reason;
+  v.warnings.push(why === 'push-unknown' ? `push held: ${v.push_unknown}` : `push held, secret scan could not run: ${v.scan_error}`);
   v.next_action = nextAction(v);
   v.reasons = reasons(v);
   const result = makeResult({
@@ -911,7 +939,9 @@ export function runHarnessReview(opts: HarnessOptions): HarnessVerdict {
   if ('failed' in resolved) return holdPush(v, 'secrets-scan-failed', resolved.failed, held);
   const d = resolved;
   v.diff = { files: d.diff.files.length, added_lines: d.diff.addedLines, hash: null, cached: false };
-  if (!d.diff.files.length) {
+  // A push whose tree equals its base can still send commits that add a secret and a later one that
+  // removes it: it takes the full path, so every pushed commit is scanned and a result file written.
+  if (!d.diff.files.length && r.event !== 'pre-push') {
     v.secrets_scanned = true; // nothing to scan
     v.next_action = 'No changes to review.';
     if (d.state) { d.state.last = null; saveState(r.repoRoot, d.state); }
