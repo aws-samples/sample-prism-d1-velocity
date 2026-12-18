@@ -17,9 +17,12 @@ import {
   repoLocalHooksPath, uninstallGlobal,
 } from '../src/codewatch/globalHooks.js';
 import { installHooks } from '../src/codewatch/hooks.js';
+import { pathWithoutPrism } from './helpers.js';
 import { makeResult, writeResult } from '../src/codewatch/results.js';
 
 const tmp = (p: string) => mkdtempSync(join(tmpdir(), `prism-glob-${p}-`));
+/** System tools for hook scripts, without a real prism-cli. */
+const SYS_PATH = pathWithoutPrism();
 
 function exe(dir: string, name: string, body: string): string {
   mkdirSync(dir, { recursive: true });
@@ -62,7 +65,7 @@ function repo(env: NodeJS.ProcessEnv): string {
 }
 
 /** Runs one of our global hook scripts as git would: cwd = the repo, args and stdin passed. */
-function runHook(home: string, env: NodeJS.ProcessEnv, hook: string, cwd: string, args: string[] = [], input = '', path = '/usr/bin:/bin') {
+function runHook(home: string, env: NodeJS.ProcessEnv, hook: string, cwd: string, args: string[] = [], input = '', path = SYS_PATH) {
   return spawnSync(join(globalHooksDir(home), hook), args, { cwd, input, encoding: 'utf8', env: { ...env, PATH: path } });
 }
 
@@ -152,7 +155,7 @@ test('global pre-push exits 0 without a repo hook, even when the review fails', 
   const dir = repo(env);
   const bin = tmp('bin');
   exe(bin, 'prism-cli', 'cat >/dev/null; exit 1');
-  const r = runHook(home, env, 'pre-push', dir, ['origin', 'u'], 'x y z w\n', `${bin}:/usr/bin:/bin`);
+  const r = runHook(home, env, 'pre-push', dir, ['origin', 'u'], 'x y z w\n', `${bin}:${SYS_PATH}`);
   assert.equal(r.status, 0, r.stderr);
 }));
 
@@ -163,11 +166,11 @@ test('global pre-commit: a secret blocks before the repo hook; a clean scan runs
   exe(join(dir, '.git', 'hooks'), 'pre-commit', `echo local >> '${ran}'; exit 5`);
   const bin = tmp('bin');
   exe(bin, 'gitleaks', 'exit 1');
-  const blocked = runHook(home, env, 'pre-commit', dir, [], '', `${bin}:/usr/bin:/bin`);
+  const blocked = runHook(home, env, 'pre-commit', dir, [], '', `${bin}:${SYS_PATH}`);
   assert.equal(blocked.status, 1);
   assert.ok(!existsSync(ran), 'repo hook not run once the commit is blocked');
   exe(bin, 'gitleaks', 'exit 0');
-  const clean = runHook(home, env, 'pre-commit', dir, [], '', `${bin}:/usr/bin:/bin`);
+  const clean = runHook(home, env, 'pre-commit', dir, [], '', `${bin}:${SYS_PATH}`);
   assert.equal(clean.status, 5, 'repo hook exit code passes through');
   assert.equal(readFileSync(ran, 'utf8'), 'local\n');
 }));
@@ -195,7 +198,7 @@ test('opt-out skips codewatch but still runs the repo hook', () => withFakeGloba
   exe(bin, 'gitleaks', `echo gitleaks >> '${calls}'; exit 1`);
   const ran = join(dir, 'ran');
   exe(join(dir, '.git', 'hooks'), 'pre-commit', `echo local >> '${ran}'`);
-  const r = runHook(home, env, 'pre-commit', dir, [], '', `${bin}:/usr/bin:/bin`);
+  const r = runHook(home, env, 'pre-commit', dir, [], '', `${bin}:${SYS_PATH}`);
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!existsSync(calls), 'neither prism-cli nor gitleaks was called');
   assert.equal(readFileSync(ran, 'utf8'), 'local\n');

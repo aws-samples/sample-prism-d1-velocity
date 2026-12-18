@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +66,24 @@ export const detectors = (...ids: string[]): AwsStub => ({
   match: ['guardduty', 'list-detectors'],
   stdout: { DetectorIds: ids },
 });
+
+/** The system tools our hook scripts and the fake binaries in tests call. */
+const HOOK_TOOLS = ['sh', 'bash', 'cat', 'dirname', 'basename', 'git', 'grep', 'sed', 'tr', 'head', 'mkdir', 'env', 'printf', 'true', 'false'];
+
+/**
+ * A PATH dir holding links to HOOK_TOOLS (taken from /usr/bin and /bin) and nothing
+ * else. Use it in place of '/usr/bin:/bin' when a test runs a hook script: on a machine
+ * with prism-cli installed there, the hook would run the real one, which writes review
+ * results for whatever repo the test's cwd is in.
+ */
+export function pathWithoutPrism(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'prism-sysbin-'));
+  for (const tool of HOOK_TOOLS) {
+    const src = ['/usr/bin', '/bin'].map((d) => join(d, tool)).find((p) => existsSync(p));
+    if (src) symlinkSync(src, join(dir, tool));
+  }
+  return dir;
+}
 
 /** `guardduty list-detectors` returning an exit-0 empty body, as it does when GuardDuty is off. */
 export const noDetectors = (): AwsStub => ({

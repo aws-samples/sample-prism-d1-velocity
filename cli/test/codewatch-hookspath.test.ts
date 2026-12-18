@@ -19,6 +19,7 @@ import {
   GLOBAL_MARKER, globalHooksDir, globalStatus, installGlobal, isPlainGlobal, parseHooksPaths, readGlobalHooksPath, readHooksPaths, uninstallGlobal,
 } from '../src/codewatch/globalHooks.js';
 import { BACKUP_SUFFIX, HOOK_MARKER, installHooks, repoHooksDir, uninstallHooks } from '../src/codewatch/hooks.js';
+import { pathWithoutPrism } from './helpers.js';
 import { codewatchSetup, codewatchSetupFrom, globalHooksCheck } from '../src/dashboard/setup.js';
 import { buildPayload, tildeHome, type DashboardPayload } from '../src/dashboard/payload.js';
 import { buildDashboardApi } from '../src/dashboard/api-core.js';
@@ -212,10 +213,10 @@ test('per-repo install chains an existing pre-push (stdin and exit code), is ide
   assert.deepEqual(readdirSync(hooks).sort(), ['pre-commit', 'pre-push', `pre-push${BACKUP_SUFFIX}`], 'no stamped second backup');
 
   const input = 'refs/heads/a 1111 refs/heads/a 0000\nrefs/heads/b 2222 refs/heads/b 0000';
-  const r = spawnSync(join(hooks, 'pre-push'), ['origin', 'u'], { cwd: dir, input: input + '\n', encoding: 'utf8', env: { ...b.env, PATH: '/nonexistent:/bin' } });
+  const r = spawnSync(join(hooks, 'pre-push'), ['origin', 'u'], { cwd: dir, input: input + '\n', encoding: 'utf8', env: { ...b.env, PATH: pathWithoutPrism() } });
   assert.equal(r.status, 4, 'the existing hook runs first and its exit code stops the push');
   assert.equal(readFileSync(seen, 'utf8'), `origin|u\n${input}\n`, 'same args and stdin');
-  const none = spawnSync(join(hooks, 'pre-push'), ['origin', 'u'], { cwd: dir, input: '', encoding: 'utf8', env: { ...b.env, PATH: '/nonexistent:/bin' } });
+  const none = spawnSync(join(hooks, 'pre-push'), ['origin', 'u'], { cwd: dir, input: '', encoding: 'utf8', env: { ...b.env, PATH: pathWithoutPrism() } });
   assert.equal(none.status, 4);
   assert.equal(readFileSync(seen, 'utf8'), 'origin|u\n', 'empty stdin stays empty');
 
