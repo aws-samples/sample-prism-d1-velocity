@@ -18,7 +18,7 @@
     "pricing:snapshot": "tsx scripts/refresh-pricing-snapshot.ts"
   },
   "dependencies": {
-    "aws-cdk-lib": "^2.170.0",
+    "aws-cdk-lib": "^2.279.0",
     "cdk-nag": "^2.35.0",
     "constructs": "^10.4.2"
   },
