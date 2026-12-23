@@ -9,7 +9,7 @@
 // iframe only and relays them through useAppApi (scoped to /api/apps/prism/*, gateway-authenticated)
 // to the app's /ui/get and /ui/act routes; prism-cli checks every request again. A report opens in
 // a second iframe with an empty sandbox (no scripts at all) and a CSP that allows its inline styles only.
-// The frame has no allow-popups, so a link it asks to open (prism-ui:open-external, 0.4.2) is opened
+// The frame has allow="clipboard-write" (0.4.8) for its Copy buttons and no allow-popups, so a link it asks to open (prism-ui:open-external, 0.4.2) is opened
 // here with noopener, and only when it is the codeburn sign-in URL prism-cli reported in its last
 // /api/action/status answer.
 
@@ -27,6 +27,12 @@ const ACTION_WAIT_MAX_MS = 15 * 60 * 1000;
 const REPORT_ID = /^[A-Za-z0-9_-]{1,120}$/;
 /** The longest link the frame may ask this page to open (the codeburn sign-in URL is well under it). */
 const MAX_EXTERNAL_URL = 4096;
+/**
+ * The PRISM frame: scripts only (no same-origin, popups or forms). allow="clipboard-write" (0.4.8) lets its Copy
+ * buttons use the Clipboard API on a click; without it the frame's permissions policy blocks the API. It grants
+ * writing to the clipboard only, never reading it.
+ */
+export const FRAME_PROPS = Object.freeze({ title: 'PRISM', sandbox: 'allow-scripts', allow: 'clipboard-write', referrerPolicy: 'no-referrer' });
 export const REPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 const str = (x) => (typeof x === 'string' ? x : x == null ? '' : String(x));
 const v = (name, fallback) => `var(--${name}, ${fallback})`;
@@ -225,6 +231,6 @@ export default function PrismPage() {
   if (error) return h('div', { style: S.page }, h('h1', { style: S.h1 }, 'PRISM'), h('p', { style: S.error }, error), h('button', { type: 'button', style: S.btn, onClick: ui.reload }, 'Try again'));
   if (!doc) return h('p', { style: { ...S.page, ...S.muted } }, 'Loading PRISM…');
   return h(React.Fragment, null,
-    h('iframe', { ref: frame, title: 'PRISM', sandbox: 'allow-scripts', referrerPolicy: 'no-referrer', srcDoc: doc, style: S.frame }),
+    h('iframe', { ...FRAME_PROPS, ref: frame, srcDoc: doc, style: S.frame }),
     report ? renderReport(h, report, ui) : null);
 }

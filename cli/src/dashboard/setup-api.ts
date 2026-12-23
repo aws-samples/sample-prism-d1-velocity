@@ -73,6 +73,8 @@ export function setupApi(d: SetupApiDeps) {
     return {
       id, label: a.label, command: displayCommand(a.args, a.program), repo: !!a.repo, url: !!a.url, confirm: !!a.confirm,
       readOnlyAws: !!a.readOnlyAws, installs: !!a.installs, writesAws: !!a.writesAws, note: a.note ?? null, choose: !!a.choose, connected: !!a.connected, inHome: !!a.inHome, confirmLabel: a.confirmLabel ?? null, pick: a.pick ?? null, pentest: a.pentest ?? null, detached: !!a.detached, timeoutSec: a.timeoutMs / 1000, available: d.runner.available(id),
+      /** Why it cannot run here (shown beside the copy-only command), and where the update installs. */
+      reason: d.runner.unavailable(id), ...(id === 'update-cli' ? { prefix: d.runner.updatePrefix() } : {}),
     };
   });
   return {

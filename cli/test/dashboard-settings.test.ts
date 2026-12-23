@@ -137,7 +137,8 @@ test('settings: each tab has a count badge or a green dot; Needs you lists the i
   assert.match(t, /Needs you\d+ items/);
   assert.match(t, /Claude Code plugin 0\.2\.0 is installed; the harness hooks need 0\.3\.0 or newer\./);
   assert.match(t, /claude plugin update prism@prism-d1-velocity/);
-  assert.match(t, /prism-cli 1\.13\.1 is available \(you have 1\.13\.0\)\.npm i -g @prism-d1\/cli@latest/);
+  // update-cli is available in SETUP: the item carries the Update button (1.21.31), not a copy-only command.
+  assert.match(t, /prism-cli 1\.13\.1 is available \(you have 1\.13\.0\)\.Update prism-cli/);
   assert.match(t, /kiro agent hooks \(project\) are outdatedprism-cli enable agent-hooks --client kiro/);
   assert.ok(pane(page, 'overview').querySelectorAll('a').some((a) => a.getAttribute('href') === '#settings/agents'));
   assert.match(t, /machine checks pass.*repos have codewatch.*agent hook installs/);
@@ -261,6 +262,25 @@ test('settings: Updates tab: versions, the Update button (a fixed action), Check
   assert.match(t, /ComponentsComponentInstalledNoteClaude Code plugin/);
   const html = renderPage('N');
   assert.doesNotMatch(html, /https:\/\/github\.com/, 'the release link comes from the server, not the page');
+});
+
+test('settings: the update (1.21.31): the Update button in Overview too, with its prefix; else the command and why not', async () => {
+  const withUpdate = (over: Record<string, unknown>) => ({ ...SETUP, actions: SETUP.actions.map((a) => (a.id === 'update-cli' ? { ...a, ...over } : a)) });
+  const can = await runPage([await payload({ update: true })], '#settings/overview', withUpdate({ available: true, reason: null, prefix: '/opt/node22' }));
+  for (const id of ['overview', 'updates']) {
+    const p = pane(can, id);
+    assert.ok(p.querySelectorAll('button').some((b) => b.textContent === 'Update prism-cli'), `${id}: Update button`);
+    assert.match(p.textContent, /installs into \/opt\/node22/, id);
+  }
+  const why = 'needs sudo: the global npm folder /usr/lib/node_modules is owned by root';
+  const cannot = await runPage([await payload({ update: true })], '#settings/overview', withUpdate({ available: false, reason: why, prefix: null }));
+  for (const id of ['overview', 'updates']) {
+    const p = pane(cannot, id);
+    const buttons = p.querySelectorAll('button').map((b) => b.textContent);
+    assert.ok(!buttons.includes('Update prism-cli') && buttons.includes('Copy'), `${id}: ${buttons.join(',')}`);
+    assert.match(p.textContent, /npm i -g @prism-d1\/cli@latest/, id);
+    assert.ok(p.textContent.includes('Not run from here: ' + why), id);
+  }
 });
 
 test('settings: action output is a bottom drawer outside the redrawn view, hidden until a run', async () => {

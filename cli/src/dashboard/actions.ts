@@ -49,6 +49,7 @@ import { maskHome, redact } from '../utils/redact.js';
 import { tildeHome } from './payload.js';
 import { runWrittenSince, type RunStatus } from './security-runs.js';
 import { PENTEST_RUN_ENV } from '../security/pentest-deploy.js';
+import { npmEnvPath, type UpdateNpm } from './update-npm.js';
 
 export type ActionId = 'codewatch-repo' | 'codewatch-repo-all' | 'codewatch-global'
   | 'codewatch-reviewer-clone' | 'codewatch-reviewer-team' | 'codewatch-reviewer-global'
@@ -269,8 +270,8 @@ export interface RunnerDeps {
   home: string;
   repos(): Promise<ScanRepo[]>;
   systemdAvailable(): boolean;
-  /** npm on PATH, for the update action; null (or absent) when there is none. */
-  npmPath?: () => string | null;
+  /** The npm beside this Node and its global prefix, for the update action, or why not (update-npm.ts). Absent: refused. */
+  updateNpm?: () => UpdateNpm;
   platform: NodeJS.Platform;
   spawn?: SpawnFn;
   now?: () => Date;
@@ -482,9 +483,24 @@ export class ActionRunner {
   }
 
   available(id: ActionId): boolean {
+    return this.unavailable(id) === null;
+  }
+
+  /** Why the action cannot run on this machine, or null when it can. */
+  unavailable(id: ActionId): string | null {
     const a = ACTIONS[id];
-    if (a.program === 'npm') return this.d.platform !== 'win32' && !!this.d.npmPath?.();
-    return !a.systemd || (this.d.platform === 'linux' && this.d.systemdAvailable());
+    if (a.program === 'npm') {
+      const n = this.d.updateNpm?.() ?? { reason: 'not available here' };
+      return 'reason' in n ? n.reason : null;
+    }
+    if (a.systemd && !(this.d.platform === 'linux' && this.d.systemdAvailable())) return 'needs systemd --user (Linux)';
+    return null;
+  }
+
+  /** The global npm prefix the update action installs into, or null when it cannot run. */
+  updatePrefix(): string | null {
+    const n = this.d.updateNpm?.();
+    return n && 'prefix' in n ? n.prefix : null;
   }
 
   /**
@@ -528,7 +544,8 @@ export class ActionRunner {
     if (extra.length) return bad(`unexpected field ${extra[0]}`);
     if (!isActionId(b.action)) return bad('unknown action');
     const id = b.action, def = ACTIONS[id];
-    if (!this.available(id)) return bad('this action is not available on this machine');
+    const why = this.unavailable(id);
+    if (why) return bad(`this action is not available on this machine: ${why}`);
     let repo: ScanRepo | null = null;
     if (def.repo) {
       if (typeof b.repo !== 'string' || !/^[a-f0-9]{16}$/.test(b.repo)) return bad('repo must be an id from the scan list');
@@ -618,10 +635,14 @@ export class ActionRunner {
     let child: ChildProcess;
     try {
       // npm: its own path from PATH, argv only (no shell). Everything else: this CLI's binary.
-      const [file, argv] = def.program === 'npm' ? [this.d.npmPath!()!, args] : [this.d.execPath, [this.d.entry, ...args]];
+      // The npm beside this Node (update-npm.ts), with its folder first on PATH so its `#!/usr/bin/env node` is this Node too.
+      const n = def.program === 'npm' ? this.d.updateNpm?.() : undefined;
+      if (def.program === 'npm' && !(n && 'npm' in n)) throw new Error(n && 'reason' in n ? n.reason : 'npm is not available');
+      const npm = n && 'npm' in n ? n.npm : null;
+      const [file, argv] = npm ? [npm, args] : [this.d.execPath, [this.d.entry, ...args]];
       child = (this.d.spawn ?? nodeSpawn)(file, argv, {
         cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' },
+        env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', ...(npm ? { PATH: npmEnvPath(npm) } : {}) },
       });
     } catch (e) {
       add(`could not start: ${(e as Error).message}\n`);

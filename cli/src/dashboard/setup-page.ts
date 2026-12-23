@@ -72,7 +72,45 @@ pre.out { max-height:420px; overflow:auto; }
 label.extra { display:flex; gap:6px; align-items:flex-start; margin-top:10px; color:var(--bad); font-weight:600; }
 `;
 
-export const SETUP_SCRIPT = `
+/**
+ * Copy on a click, with no manual selection: the Clipboard API; else a hidden textarea and
+ * execCommand('copy'), which a sandboxed frame allows on a click even when its permissions policy blocks
+ * the API (the Kiro Crew app's frame before 0.4.8); else `sel`'s text is selected for the reader, who
+ * presses the copy key (copyKeyHint). Resolves 'copied', 'selected', or 'failed' when nothing could be selected.
+ * copyDone shows the outcome on the button. Exported for tests.
+ */
+export const COPY_SCRIPT = `
+async function copyText(text, sel) {
+  try { await navigator.clipboard.writeText(text); return 'copied'; } catch (e) { /* blocked or absent: the next way */ }
+  const back = document.activeElement;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.setAttribute('aria-hidden', 'true');
+  Object.assign(ta.style, { position: 'fixed', top: '0', left: '0', width: '1px', height: '1px', opacity: '0' });
+  document.body.append(ta);
+  let ok = false;
+  try { ta.select(); ok = document.execCommand('copy') === true; } catch (e) { ok = false; }
+  ta.remove();
+  if (back && typeof back.focus === 'function') back.focus();
+  if (ok) return 'copied';
+  if (!sel) return 'failed';
+  try {
+    if (typeof sel.select === 'function') { sel.focus(); sel.select(); }
+    else { const r = document.createRange(); r.selectNodeContents(sel); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); }
+  } catch (e) { return 'failed'; }
+  return 'selected';
+}
+function copyKeyHint() { return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '') ? 'Press Cmd+C' : 'Press Ctrl+C'; }
+/** How long "Copied" stays on the button, and the longer time a copy-key hint or a failure stays to be read. */
+const COPY_SHOWN_MS = 1500, COPY_HINT_MS = 4000;
+function copyDone(b, how, label) {
+  b.textContent = how === 'copied' ? 'Copied' : how === 'selected' ? copyKeyHint() : 'Could not copy';
+  setTimeout(() => { b.textContent = label; }, how === 'copied' ? COPY_SHOWN_MS : COPY_HINT_MS);
+}
+`;
+
+export const SETUP_SCRIPT = `${COPY_SCRIPT}
 const CSRF = (document.querySelector('meta[name="prism-csrf"]') || {}).content || '';
 let SETUP = null, POLL = null, DIALOG = null, URL_DRAFT = '';
 const OUT = { status: el('div', { class: 'srow-head' }), pre: el('pre', { class: 'out', 'aria-live': 'polite' }),
@@ -187,11 +225,11 @@ function cmdWords(tag, cls, cmd) {
 
 function copyButton(cmd) {
   const b = el('button', { type: 'button', title: 'Copy to the clipboard' }, 'Copy');
+  const code = cmdWords('code', '', cmd);
   b.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(cmd); b.textContent = 'Copied'; } catch (e) { b.textContent = 'Select the text to copy'; }
-    setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+    copyDone(b, await copyText(cmd, code), 'Copy');
   });
-  return el('span', { class: 'cmdline' }, cmdWords('code', '', cmd), b);
+  return el('span', { class: 'cmdline' }, code, b);
 }
 const copyOnly = (cmd, why) => el('div', { class: 'srow-ctl' }, copyButton(cmd), why ? el('span', { class: 'badge' }, why) : null);
 
@@ -378,9 +416,8 @@ function signInHint(si) {
   const shown = el('input', { type: 'text', class: 'url', readonly: '', value: si.url, 'aria-label': 'codeburn sign-in link', hidden: '', spellcheck: 'false' });
   const copy = el('button', { type: 'button', title: 'Copy the sign-in link' }, 'Copy link');
   copy.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(si.url); copy.textContent = 'Copied'; }
-    catch (e) { shown.hidden = false; shown.focus(); shown.select(); copy.textContent = 'Select the link to copy'; }
-    setTimeout(() => { copy.textContent = 'Copy link'; }, 1500);
+    // The link field is shown only when nothing could copy it: then it is selected for the copy key.
+    copyDone(copy, await copyText(si.url, { focus: () => { shown.hidden = false; shown.focus(); }, select: () => shown.select() }), 'Copy link');
   });
   const parts = [el('div', { class: 'srow-ctl' }, el('span', { class: 'fix' }, 'No browser opened?'), link, copy), el('div', { class: 'srow-ctl' }, shown)];
   if (port) {

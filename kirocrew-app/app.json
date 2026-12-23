@@ -1,6 +1,6 @@
 {
   "name": "prism",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "displayName": "PRISM",
   "description": "The PRISM dashboard inside Kiro Crew, with codewatch findings, AI spend and setup status for agents, and a daily digest that speaks only when something changed. Needs prism-cli 1.21.3 or later, which the App Store install sets up with npm when Node.js 22 or later is present.",
   "author": "aws-samples",
