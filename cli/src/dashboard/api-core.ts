@@ -22,6 +22,7 @@ import { emptyUsage } from './usage.js';
 import type { UsageCache } from './usage-cache.js';
 import type { UpdateCheck } from './update-check.js';
 import { findOnPath } from '../utils/tool-check.js';
+import { updateNpm } from './update-npm.js';
 import { SecurityAutoCheck, spawnCheck } from './security-autocheck.js';
 import { pentestActionArgs, pentestDetach } from './security-pentest.js';
 
@@ -78,7 +79,7 @@ export function buildDashboardApi(o: DashboardApiOptions): DashboardApi {
     execPath: process.execPath, entry: cliEntry(), cwd: o.cwd, home: homedir(), platform: process.platform,
     repos: async () => (await repos()).map((r) => ({ id: repoId(r.path), name: r.name, path: r.path })),
     systemdAvailable: () => (systemd ??= systemdUserAvailable()),
-    npmPath: () => findOnPath('npm'),
+    updateNpm: () => updateNpm({ execPath: process.execPath, platform: process.platform }),
     codeburnInstalled: () => !!findOnPath('codeburn'),
     storedSyncUrl: () => configuredSyncUrl(homedir()) || null,
     onDone: () => payload.invalidate(),

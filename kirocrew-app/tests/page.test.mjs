@@ -1,7 +1,7 @@
 // The page's pure parts, with a stub createElement; run with `node --test`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bundleOutdated, checkMessage, errorBody, externalAllowed, httpsUrl, relay, renderReport, renderUpdate, reportedSignIn, srcdocFor, updateCmd, withReportCsp } from '../ui/index.mjs';
+import { FRAME_PROPS, bundleOutdated, checkMessage, errorBody, externalAllowed, httpsUrl, relay, renderReport, renderUpdate, reportedSignIn, srcdocFor, updateCmd, withReportCsp } from '../ui/index.mjs';
 
 const h = (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() });
 const walk = (n, f) => { if (n && typeof n === 'object') { f(n); n.children.forEach((c) => walk(c, f)); } };
@@ -99,4 +99,10 @@ test('open-external (0.4.2): https only, no credentials, and only the sign-in UR
   assert.equal(externalAllowed('https://evil.example.com/', AUTH), false, 'another https URL');
   assert.equal(externalAllowed(AUTH, ''), false, 'nothing reported');
   assert.equal(externalAllowed(AUTH + '&x=1', AUTH), false);
+});
+
+test('the PRISM frame (0.4.8): scripts only, and clipboard-write so its Copy buttons work', () => {
+  assert.equal(FRAME_PROPS.sandbox, 'allow-scripts', 'no allow-same-origin, allow-popups or allow-forms');
+  assert.equal(FRAME_PROPS.allow, 'clipboard-write', 'writing only: no clipboard-read');
+  assert.equal(FRAME_PROPS.referrerPolicy, 'no-referrer');
 });

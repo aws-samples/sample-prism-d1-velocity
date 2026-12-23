@@ -48,7 +48,7 @@ const REPOS = [{ id: repoId(REPO_A), name: 'repo-a', path: REPO_A }];
 function runner(calls: Spawned[], over: Partial<ConstructorParameters<typeof ActionRunner>[0]> = {}) {
   return new ActionRunner({
     execPath: '/usr/bin/node', entry: '/opt/prism/dist/bin/prism-cli.js', cwd: '/work', home: tmp('home'),
-    repos: async () => REPOS, systemdAvailable: () => true, npmPath: () => '/usr/bin/npm', platform: 'linux', spawn: fakeSpawn(calls), ...over,
+    repos: async () => REPOS, systemdAvailable: () => true, updateNpm: () => ({ npm: '/usr/bin/npm', prefix: '/usr' }), platform: 'linux', spawn: fakeSpawn(calls), ...over,
   });
 }
 
@@ -272,11 +272,21 @@ test('each allowed action spawns the CLI binary (npm for the update) with a fixe
   }
 });
 
-test('the update action needs npm on PATH and is not offered on Windows; it shows as npm i -g', async () => {
+test('the update action runs the npm updateNpm names, with its folder first on PATH; refused with the reason otherwise', async () => {
   const calls: Spawned[] = [];
-  assert.equal((await runner(calls, { npmPath: () => null }).start({ action: 'update-cli' })).status, 400);
-  assert.equal((await runner(calls, { platform: 'win32' }).start({ action: 'update-cli' })).status, 400);
+  const no = await runner(calls, { updateNpm: () => ({ reason: 'needs sudo: the global npm folder /usr/lib/node_modules is owned by root' }) }).start({ action: 'update-cli' });
+  assert.equal(no.status, 400);
+  assert.match((no.json as any).error, /not available on this machine: needs sudo: the global npm folder \/usr\/lib\/node_modules is owned by root$/);
+  assert.equal((await runner(calls, { updateNpm: undefined }).start({ action: 'update-cli' })).status, 400, 'no updateNpm: refused');
   assert.equal(calls.length, 0);
+  const nvm = runner(calls, { updateNpm: () => ({ npm: '/opt/node22/bin/npm', prefix: '/opt/node22' }) });
+  assert.equal(nvm.unavailable('update-cli'), null);
+  assert.equal(nvm.updatePrefix(), '/opt/node22');
+  assert.equal((await nvm.start({ action: 'update-cli' })).status, 202);
+  assert.equal(calls[0].file, '/opt/node22/bin/npm', 'the npm beside this Node, not the first on PATH');
+  assert.match(calls[0].opts.env.PATH, /^\/opt\/node22\/bin[:;]/, "npm's #!/usr/bin/env node finds the same Node");
+  await until(() => !nvm.running);
+  calls.length = 0;
   const r = runner(calls);
   assert.equal((await r.start({ action: 'update-cli', url: 'https://x.example.com' })).status, 400, 'takes no input');
   const ok = await r.start({ action: 'update-cli' });

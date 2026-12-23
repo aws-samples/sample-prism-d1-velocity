@@ -86,7 +86,7 @@ Uninstalling the app runs `scripts/uninstall.py` (`setup.onUninstall`), which on
 
 ### Install with prism-cli
 
-prism-cli bundles this app (this version, 0.4.7, ships with prism-cli 1.21.29 and 1.21.30; 1.21.25 to 1.21.28 bundle 0.4.6, 1.21.24 bundles 0.4.5, 1.21.18 to 1.21.23 bundle 0.4.4, 1.21.17 bundles 0.4.3, 1.21.14 to 1.21.16 bundle 0.4.2, 1.21.11 to 1.21.13 bundle 0.4.1, 1.21.4 to 1.21.10 bundle 0.4.0, 1.21.3 bundles 0.3.2, 1.21.2 bundles 0.3.1, 1.21.1 bundles 0.3.0 and 1.21.0 bundles 0.2.5):
+prism-cli bundles this app (this version, 0.4.8, ships with prism-cli 1.21.31; 1.21.29 and 1.21.30 bundle 0.4.7, 1.21.25 to 1.21.28 bundle 0.4.6, 1.21.24 bundles 0.4.5, 1.21.18 to 1.21.23 bundle 0.4.4, 1.21.17 bundles 0.4.3, 1.21.14 to 1.21.16 bundle 0.4.2, 1.21.11 to 1.21.13 bundle 0.4.1, 1.21.4 to 1.21.10 bundle 0.4.0, 1.21.3 bundles 0.3.2, 1.21.2 bundles 0.3.1, 1.21.1 bundles 0.3.0 and 1.21.0 bundles 0.2.5):
 
 ```bash
 npm install -g @prism-d1/cli@latest && prism-cli enable kirocrew
@@ -228,6 +228,9 @@ How it works:
   origin that cannot read the gateway's cookies, storage or page, with its own CSP (the scripts and
   style allowed by their sha256 only, `connect-src 'none'`). Its only way out is `postMessage` to the
   PRISM page, which takes messages from that frame only.
+- The frame has `allow="clipboard-write"` (0.4.8), so its Copy buttons can write a command to the
+  clipboard on a click. It cannot read the clipboard. Before 0.4.8 the frame's permissions policy
+  blocked the Clipboard API; prism-cli 1.21.31 and later then copy with a hidden text field instead.
 - The frame has no `allow-popups`, so its links cannot open a tab. For the codeburn sign-in link (0.4.2)
   the frame asks the PRISM page (`prism-ui:open-external`), which opens it with `window.open(...,
   'noopener,noreferrer')` only when it is an https URL equal to the sign-in URL prism-cli reported in

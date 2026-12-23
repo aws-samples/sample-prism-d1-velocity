@@ -87,7 +87,7 @@ const machineRow = (data, id) => (data.machine.setup || []).find((i) => i.id ===
 const needsYou = (data) => data.needsYou || [];
 
 /** A fix: a Copy button when it is one plain command, else its text (some fixes are instructions). */
-const fixLine = (f) => /^[a-z][\\w-]* [^();]*$/.test(txt(f)) ? el('div', {}, copyButton(f)) : el('div', { class: 'fix' }, 'Fix: ' + txt(f));
+const fixLine = (f) => f === UPDATE_CMD ? el('div', {}, updateControl()) : /^[a-z][\\w-]* [^();]*$/.test(txt(f)) ? el('div', {}, copyButton(f)) : el('div', { class: 'fix' }, 'Fix: ' + txt(f));
 const countBadge = (n) => n ? el('span', { class: 'badge warn' }, String(n)) : el('span', { class: 'okdot', title: 'all good' });
 const section = (title, sub, ...kids) => el('section', { class: 'card' }, el('h2', {}, title, sub ? el('span', { class: 'sub' }, sub) : null), ...kids);
 
@@ -326,6 +326,18 @@ function agentsPane(data) {
 /** The update command (needs-you.ts); the Update button runs it as a fixed action id, never as text from the page. */
 const UPDATE_CMD = ${JSON.stringify(UPDATE_CMD)};
 
+/**
+ * The update, on the Updates tab and in Overview's Needs you list: the Update button when this machine can run it
+ * (the npm beside this Node, a global folder this user can write: update-npm.ts) and where it installs; else the
+ * command to copy and the server's reason why the dashboard cannot run it.
+ */
+function updateControl() {
+  const a = actionDef('update-cli');
+  const run = runButton('update-cli', { label: 'Update prism-cli' });
+  if (run) return el('span', { class: 'srow-ctl' }, run, a && a.prefix ? el('span', { class: 'fix' }, 'installs into ' + txt(a.prefix)) : null);
+  return el('span', { class: 'srow-ctl' }, copyOnly(UPDATE_CMD, 'installs software'), a && a.reason ? el('span', { class: 'fix', 'data-update-why': '' }, 'Not run from here: ' + txt(a.reason)) : null);
+}
+
 function updatesPane(data) {
   const v = data.version || {};
   const state = v.off ? sevPill('zero', 'check off') : v.update ? sevPill('medium', 'update available') : v.latest ? sevPill('ok', 'up to date') : sevPill('zero', 'not checked');
@@ -341,7 +353,7 @@ function updatesPane(data) {
   });
   const rel = SETUP && SETUP.links && /^https:\\/\\//.test(txt(SETUP.links.releases))
     ? el('a', { href: SETUP.links.releases, target: '_blank', rel: 'noopener noreferrer', class: 'rlink' }, 'Release notes') : null;
-  const update = v.update ? runButton('update-cli', { label: 'Update prism-cli' }) || copyOnly(UPDATE_CMD, 'installs software') : null;
+  const update = v.update ? updateControl() : null;
   const comp = (id) => { const r = machineRow(data, id); return r ? txt(r.detail) : 'not on this machine'; };
   const p = (data.agentHooks || {}).plugin || {};
   return [
