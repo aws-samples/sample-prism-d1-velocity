@@ -304,7 +304,7 @@ def test_prose_with_no_diff_reads_as_declined():
     assert r.outcome is Outcome.DECLINED and "premise is false" in r.reason
 
 
-@pytest.mark.parametrize("stop", ["max_iterations_exceeded", "timeout_exceeded",
+@pytest.mark.parametrize("stop", ["max_tokens", "max_iterations_exceeded", "timeout_exceeded",
                                   "model_context_window_exceeded", "malformed_tool_use"])
 def test_being_cut_off_is_failed_even_when_the_text_sounds_finished(stop):
     """A truncated agent often sounds like it succeeded, so the stop reason wins

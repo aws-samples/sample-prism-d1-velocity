@@ -398,7 +398,7 @@ INVOKE_TIMEOUT_SECONDS = 1800
 
 # stopReason values that mean the harness was cut off rather than finished.
 TRUNCATING_STOP_REASONS = frozenset({
-    "max_iterations_exceeded", "max_output_tokens_exceeded",
+    "max_tokens", "max_iterations_exceeded", "max_output_tokens_exceeded",
     "timeout_exceeded", "model_context_window_exceeded",
     "content_filtered", "malformed_model_output", "malformed_tool_use",
     "interrupted", "partial_turn",
